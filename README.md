@@ -12,7 +12,7 @@ ARES is a self-hosted, always-on, event-driven personal AI agent. It receives ev
   - **ntfy server** (for push notifications; self-hosted or ntfy.sh)
   - **Home Assistant** (for home control; reachable via WebSocket)
   - **CalDAV server** (for calendar access; optional time tools)
-  - **Chromium** (for the `browser` plugin: `fetch_page` and the stateful `browser`)
+  - **Chromium** (for the `browser` plugin: `fetch_page`, `web_search` and the stateful `browser`)
   - **grep** and **git** (system binaries, standard on Linux/macOS)
 
 ## Install
@@ -80,7 +80,7 @@ pip install -e ".[dashboard]"
    - `time_tools` — weather, calendar (read/add)
    - `safety_critical` — deterministic handlers for fire/intrusion (bypasses LLM)
    - `shell` — sandboxed command execution
-   - `browser` — `fetch_page` and the persistent, operator-supervised `browser` (needs Chromium; prod needs `browser_user`)
+   - `browser` — `fetch_page`, `web_search` and the persistent, operator-supervised `browser` (needs Chromium; prod needs `browser_user`)
    - `subagents` — bounded background runs that report back
    - `privileges` — privilege escalation queue (requires broker)
    - `dashboard` — web interface

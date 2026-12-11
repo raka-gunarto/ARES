@@ -210,7 +210,7 @@ def test_extract_text_survives_malformed_markup():
 
 def test_build_browser_tools_is_core_and_named():
     tools = build_browser_tools({"sandbox_user": "ares-sbx", "workdir": "/x"})
-    assert [t.name for t in tools] == ["fetch_page"]
+    assert [t.name for t in tools] == ["fetch_page", "web_search"]
     assert tools[0].core is True
 
 
@@ -268,8 +268,8 @@ async def test_every_run_sweeps_leftover_children(monkeypatch, tmp_path):
         ),
     )
 
-    result = await tool._render("https://example.com", 8080, 10, {})
-    assert result.ok
+    html, err = await tool._render("https://example.com", 8080, 10)
+    assert err is None and _PAGE in html
 
     orphan = int(marker.read_text().strip())
     for _ in range(40):  # SIGKILL is immediate; reparenting to init is not

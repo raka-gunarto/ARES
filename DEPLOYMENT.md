@@ -66,7 +66,7 @@ vCPUs, mem, TAP) in your own infra repo, not the ARES repo.
      may skip audio libs in the VM).
    - PJSIP + `pjsua2` bindings only if SIP runs in-VM.
    - Chromium (`/usr/bin/chromium`, set as `browser_binary`) if the `browser`
-     plugin is enabled — both `fetch_page` and the stateful `browser` drive it as
+     plugin is enabled — `fetch_page`, `web_search` and the stateful `browser` drive it as
      an external binary.
 3. Copy the ARES repo release to `/opt/ares/releases/<sha>` and symlink
    `/opt/ares/app -> /opt/ares/releases/<sha>`.

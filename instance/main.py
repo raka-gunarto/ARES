@@ -213,7 +213,12 @@ async def main(config_path: str) -> None:
                 idle_close_s=int(browser_config.get("session_idle_close_s", 1800)),
                 sandbox_user=shell_config.get("sandbox_user", ""),
             )
-            registry.register(Browser(browser_session))
+            browser_tool = Browser(browser_session)
+            registry.register(browser_tool)
+            # fetch_page retries a blocked page here instead of failing (§6.6).
+            fetch = registry.get("fetch_page")
+            if fetch is not None:
+                fetch.browser = browser_tool
 
     pr_cache = PRCache()
     selfedit_config = config.plugins.get("selfedit", {})
