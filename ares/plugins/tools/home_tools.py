@@ -48,7 +48,7 @@ class GetHomeState(BaseTool):
             },
         },
     }
-    core = False
+    core = True  # the home is ARES's main job: always loaded (§5)
 
     async def run(self, ctx: ToolContext, **kwargs) -> ToolResult:
         """Execute get_home_state."""
@@ -177,7 +177,7 @@ class ControlDevice(BaseTool):
         },
         "required": ["entity_id", "action"],
     }
-    core = False
+    core = True  # the home is ARES's main job: always loaded (§5)
 
     async def run(self, ctx: ToolContext, **kwargs) -> ToolResult:
         """Execute control_device."""
