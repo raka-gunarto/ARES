@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 from ares.core.prompt import is_ignore
 from ares.core.tasks.store import check_schedule
 from ares.core.tool import BaseTool, ToolContext, ToolResult
@@ -143,10 +145,31 @@ class SendNotification(BaseTool):
     }
     core = True
 
+    # Oct 9: a watch pushed the same "booking page is down" text 20 times in
+    # two hours. A near-repeat within the hour is refused, not sent.
+    REPEAT_WINDOW_S = 3600.0
+
+    def __init__(self) -> None:
+        self._sent: dict[str, list[tuple[float, str]]] = {}
+
     async def run(self, ctx: ToolContext, **kwargs) -> ToolResult:
         """Send a notification to the user."""
         message = kwargs["message"]
+        now = time.monotonic()
+        recent = [(t, m) for t, m in self._sent.get(ctx.user_id, [])
+                  if now - t < self.REPEAT_WINDOW_S]
+        for t, earlier in recent:
+            if _similarity(earlier, message) >= _SIMILARITY_THRESHOLD:
+                return ToolResult(
+                    ok=False,
+                    content=(
+                        f"Not sent: you sent nearly the same notification "
+                        f"{int((now - t) // 60)} min ago: '{earlier}'. Notify again "
+                        f"only when something has changed."
+                    ),
+                )
         await ctx.router.notify(ctx.user_id, message)
+        self._sent[ctx.user_id] = recent + [(now, message)]
         return ToolResult(ok=True, content="Sent.")
 
 

@@ -84,6 +84,11 @@ plugins:
     # poisoned note/message can't unlock the house. [] = allow all (not advised).
     blocked_controls: [lock.unlock, lock.open, alarm_control_panel.alarm_disarm]
     debounce_seconds: 5
+    # Flap limit: at most flap_max events per entity per flap_window_s; the next
+    # event that does go out says how many changes were not reported. HIGH and
+    # CRITICAL entities are never limited. flap_max: 0 turns it off.
+    flap_window_s: 1800
+    flap_max: 3
     priority_rules:
       - match: "binary_sensor.smoke_*"
         priority: CRITICAL

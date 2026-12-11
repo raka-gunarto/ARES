@@ -160,3 +160,32 @@ async def test_close_tool_still_reports_success(tmp_path):
     r = await CloseTask().run(_ctx(store), task_id=task.id, resolution="done")
     assert r.ok is True
     await store.aclose()
+
+
+# ---- notification repeat guard (v1.25) --------------------------------------
+
+class _Router:
+    def __init__(self):
+        self.sent = []
+
+    async def notify(self, user_id, message):
+        self.sent.append(message)
+
+
+async def test_near_repeat_notification_within_the_hour_is_refused(monkeypatch):
+    import time
+
+    from ares.plugins.tools.core_tools import SendNotification
+    router, tool, clock = _Router(), SendNotification(), [5000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    ctx = ToolContext(user_id="primary", event=None, session=None, router=router,
+                      memory=None, tasks=None, registry=None, services={})
+    page = ("The Science Museum booking page (esaretail/473389) is loading blank "
+            "in the browser, with no timeslots.")
+    assert (await tool.run(ctx, message=page)).ok
+    again = await tool.run(ctx, message=page.replace("in the browser, ", ""))
+    assert not again.ok and "Not sent" in again.content
+    assert (await tool.run(ctx, message="Bedroom has reached 20.5, your target.")).ok
+    clock[0] += 3601
+    assert (await tool.run(ctx, message=page)).ok
+    assert len(router.sent) == 3

@@ -13,16 +13,15 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import json
-import tempfile
 import time
-from pathlib import Path
-
-import httpx
 
 from ares.core.event import EventBus, Priority
 from ares.core.session import SessionManager
 from ares.core.source import BaseSource
 from ares.core.utils.logging import get_logger
+from ares.plugins.sources.ha_service import (  # noqa: F401  (re-exported)
+    DEFAULT_BLOCKED_CONTROLS, READ_TIMEOUT, SERVICE_TIMEOUT, HAService,
+)
 
 log = get_logger(__name__)
 
@@ -41,166 +40,12 @@ _PRIORITY_MAP: dict[str, Priority] = {
     "LOW": Priority.LOW,
 }
 
-_SNAPSHOT_TTL = 30.0
-
 # States that mean "the integration lost the device", not "something happened in
 # the house". 1,501 of 1,730 state_change events in 46 days of trace (86.8%)
 # involved one of these, and 1,490 were a single Xbox integration flapping
 # off <-> unavailable. Each cost a full serialized agent cycle. The per-entity
 # deny-list silenced that one integration; this silences the whole class.
 _NON_STATES = frozenset({"unavailable", "unknown", "none", ""})
-
-# Hard cap on the snapshot pasted into every event payload, so widening
-# allowed_domains/allowed_entities cannot quietly inflate every prompt.
-_SNAPSHOT_MAX_ENTITIES = 60
-
-# Reads are local and should fail fast. Service calls actuate real hardware and
-# HA does not answer until the integration does — a cloud-backed AC routinely
-# needs longer than a read, and a premature timeout is worse than a slow reply
-# because the command has usually been applied by then anyway.
-READ_TIMEOUT = 10.0
-SERVICE_TIMEOUT = 45.0
-
-# SECURITY (§14, PATCH-3): outbound control is NOT gated by the inbound event
-# allow-list. Without this, the LLM could unlock doors / disarm the alarm from a
-# poisoned memory note or crafted message. These `domain.service` pairs are
-# DEFAULT-DENIED for LLM-initiated `control_device`; the operator can override
-# `home_assistant.blocked_controls` in config (empty list = allow all).
-DEFAULT_BLOCKED_CONTROLS = (
-    "lock.unlock",
-    "lock.open",
-    "alarm_control_panel.alarm_disarm",
-)
-
-
-class HAService:
-    """REST client for Home Assistant, placed in services["home_assistant"]."""
-
-    def __init__(
-        self,
-        rest_url: str,
-        token: str,
-        allowed_domains: list[str],
-        blocked_controls: list[str] | None = None,
-        snapshot_entities: list[str] | None = None,
-    ) -> None:
-        """Initialize the service.
-
-        Args:
-            rest_url: Base URL of the Home Assistant REST API.
-            token: Long-lived access token.
-            allowed_domains: Domains fetched by snapshot_summary().
-            snapshot_entities: Extra entity_ids to include in the snapshot,
-                for entities allowed individually rather than by domain.
-            blocked_controls: `domain.service` pairs that LLM-initiated
-                control_device must refuse (default: doors/alarm disarm).
-        """
-        self.rest_url = rest_url.rstrip("/")
-        self.token = token
-        self.allowed_domains = allowed_domains
-        self.snapshot_entities = list(snapshot_entities or [])
-        self.blocked_controls = frozenset(
-            blocked_controls if blocked_controls is not None else DEFAULT_BLOCKED_CONTROLS
-        )
-        self._client = httpx.AsyncClient(timeout=READ_TIMEOUT)
-        self._snap_cache: str | None = None
-        self._snap_ts: float = 0.0
-
-    def control_allowed(self, domain: str, action: str) -> bool:
-        """True unless `domain.action` is on the outbound safety denylist (§14)."""
-        return f"{domain}.{action}" not in self.blocked_controls
-
-    def _headers(self) -> dict:
-        return {"Authorization": f"Bearer {self.token}"}
-
-    async def get_state(self, entity_id: str) -> dict:
-        """Fetch the current state of a single entity."""
-        resp = await self._client.get(
-            f"{self.rest_url}/api/states/{entity_id}", headers=self._headers()
-        )
-        resp.raise_for_status()
-        return resp.json()
-
-    async def get_states(self, domain: str | None) -> list[dict]:
-        """Fetch all entity states, optionally filtered to one domain."""
-        resp = await self._client.get(
-            f"{self.rest_url}/api/states", headers=self._headers()
-        )
-        resp.raise_for_status()
-        states: list[dict] = resp.json()
-        if domain:
-            prefix = f"{domain}."
-            states = [s for s in states if s.get("entity_id", "").startswith(prefix)]
-        return states
-
-    async def call_service(
-        self, domain: str, service: str, entity_id: str, data: dict
-    ) -> dict:
-        """Call a Home Assistant service against a single entity."""
-        body = {"entity_id": entity_id, **(data or {})}
-        resp = await self._client.post(
-            f"{self.rest_url}/api/services/{domain}/{service}",
-            json=body,
-            headers=self._headers(),
-            timeout=SERVICE_TIMEOUT,
-        )
-        resp.raise_for_status()
-        return resp.json()
-
-    async def snapshot_summary(self) -> str:
-        """Return a cached "entity: state" summary, rebuilt at most every 30s."""
-        now = time.monotonic()
-        if self._snap_cache is not None and (now - self._snap_ts) < _SNAPSHOT_TTL:
-            return self._snap_cache
-
-        lines: list[str] = []
-        seen: set[str] = set()
-        for domain in self.allowed_domains:
-            states = await self.get_states(domain)
-            for s in states:
-                eid = s.get("entity_id")
-                if eid in seen:
-                    continue
-                seen.add(eid)
-                lines.append(f"{eid}: {s.get('state')}")
-
-        # Entities allowed individually (e.g. two thermostats, without opening
-        # the whole climate domain) were absent from the snapshot even though
-        # they generate events and are the main control targets.
-        missing = [e for e in sorted(self.snapshot_entities) if e not in seen]
-        for eid in missing:
-            try:
-                state_obj = await self.get_state(eid)
-            except Exception:  # one unreachable entity must not void the snapshot
-                continue
-            if isinstance(state_obj, dict):
-                lines.append(f"{eid}: {state_obj.get('state')}")
-
-        if len(lines) > _SNAPSHOT_MAX_ENTITIES:
-            omitted = len(lines) - _SNAPSHOT_MAX_ENTITIES
-            lines = lines[:_SNAPSHOT_MAX_ENTITIES] + [f"... ({omitted} more entities)"]
-        summary = "\n".join(lines)
-        self._snap_cache = summary
-        self._snap_ts = now
-        return summary
-
-    async def camera_snapshot(self, entity_id: str) -> Path:
-        """Fetch a camera still and write it to a temp file, returning its path."""
-        resp = await self._client.get(
-            f"{self.rest_url}/api/camera_proxy/{entity_id}", headers=self._headers()
-        )
-        resp.raise_for_status()
-        with tempfile.NamedTemporaryFile(
-            suffix=".jpg", delete=False, dir=tempfile.gettempdir()
-        ) as f:
-            f.write(resp.content)
-            path = Path(f.name)
-        return path
-
-    async def aclose(self) -> None:
-        """Close the underlying httpx client."""
-        await self._client.aclose()
-
 
 class HomeAssistantSource(BaseSource):
     """Filters and emits Home Assistant state_changed / ares_event events."""
@@ -236,6 +81,13 @@ class HomeAssistantSource(BaseSource):
         self.priority_rules: list[dict] = config.get("priority_rules", [])
         self.entity_rooms: dict[str, str] = config.get("entity_rooms", {})
         self._last_emit: dict[str, float] = {}
+        # Flap limit: at most `flap_max` events per entity per `flap_window_s`.
+        # Dec 2026: two thermostats sent 445 events in 40 days, each a full model
+        # turn, and their heat/off flapping became repeated notifications.
+        self.flap_window_s: float = float(config.get("flap_window_s", 1800))
+        self.flap_max: int = int(config.get("flap_max", 3))
+        self._emitted: dict[str, list[float]] = {}
+        self._unreported: dict[str, int] = {}
         self._ws_url: str | None = config.get("ws_url")
         self._token: str | None = config.get("token")
 
@@ -245,6 +97,19 @@ class HomeAssistantSource(BaseSource):
             if fnmatch.fnmatch(entity_id, rule["match"]):
                 return _PRIORITY_MAP.get(rule["priority"], Priority.NORMAL)
         return Priority.NORMAL
+
+    def _flapping(self, entity_id: str, now: float, priority: Priority) -> bool:
+        """True if this entity already used its event allowance for the window.
+
+        HIGH/CRITICAL entities (alarms, smoke) are never limited. The next event
+        that does go out carries `changes_not_reported`, so the agent learns the
+        entity was flapping without a turn per flip.
+        """
+        if self.flap_max <= 0 or priority < Priority.NORMAL:
+            return False
+        recent = [t for t in self._emitted.get(entity_id, []) if now - t < self.flap_window_s]
+        self._emitted[entity_id] = recent
+        return len(recent) >= self.flap_max
 
     async def process_state_changed(self, data: dict) -> bool:
         """Run the filter pipeline for a single HA state_changed event.
@@ -312,6 +177,11 @@ class HomeAssistantSource(BaseSource):
                 room = None if away else self.entity_rooms.get(entity_id)
                 self.sessions.touch("primary", None, room)
 
+            if self._flapping(entity_id, now, priority):
+                self._unreported[entity_id] = self._unreported.get(entity_id, 0) + 1
+                log.info("home_assistant: %s is flapping; not reporting this change", entity_id)
+                return False
+
             friendly = new_state.get("attributes", {}).get("friendly_name", entity_id)
             snapshot = await self.service.snapshot_summary()
             room = self.entity_rooms.get(entity_id)
@@ -323,11 +193,14 @@ class HomeAssistantSource(BaseSource):
                     "new": new_state,
                     "friendly_name": friendly,
                     "snapshot": snapshot,
+                    **({"changes_not_reported": self._unreported.pop(entity_id)}
+                       if entity_id in self._unreported else {}),
                 },
                 priority=priority,
                 room=room,
             )
             self._last_emit[entity_id] = now
+            self._emitted.setdefault(entity_id, []).append(now)
             return True
         except Exception:
             log.exception("home_assistant: failed to process state_changed event")

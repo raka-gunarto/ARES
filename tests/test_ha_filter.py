@@ -290,3 +290,69 @@ async def test_new_entity_appearing_with_a_real_state_still_emits():
     assert await src_.process_state_changed(
         state_changed("binary_sensor.kitchen_motion", None, "on")
     ) is True
+
+
+# ---- flap limit (v1.25) -----------------------------------------------------
+
+def _flappy_source(**extra):
+    config = {"allowed_domains": ["climate", "binary_sensor"], "debounce_seconds": 0,
+              "flap_window_s": 1800, "flap_max": 3,
+              "priority_rules": [{"match": "binary_sensor.smoke_*", "priority": "CRITICAL"}]}
+    config.update(extra)
+    return make_source(config)
+
+
+async def _flip(source, entity_id, n):
+    sent = 0
+    for i in range(n):
+        old, new = ("heat", "off") if i % 2 == 0 else ("off", "heat")
+        sent += await source.process_state_changed(state_changed(entity_id, old, new))
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_flapping_entity_is_capped_per_window() -> None:
+    source = _flappy_source()
+    assert await _flip(source, "climate.bedroom", 8) == 3
+    # Another entity has its own allowance.
+    assert await _flip(source, "climate.living_room", 2) == 2
+
+
+@pytest.mark.asyncio
+async def test_next_event_after_the_window_says_what_was_missed(monkeypatch) -> None:
+    source = _flappy_source()
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    await _flip(source, "climate.bedroom", 8)
+    clock[0] += 1801
+    assert await _flip(source, "climate.bedroom", 1) == 1
+    events = [await source.bus.get() for _ in range(source.bus.qsize())]
+    assert "changes_not_reported" not in events[0].payload
+    assert events[-1].payload["changes_not_reported"] == 5
+
+
+@pytest.mark.asyncio
+async def test_critical_entities_are_never_flap_limited() -> None:
+    source = _flappy_source()
+    assert await _flip(source, "binary_sensor.smoke_kitchen", 6) == 6
+
+
+@pytest.mark.asyncio
+async def test_flap_limit_can_be_disabled() -> None:
+    source = _flappy_source(flap_max=0)
+    assert await _flip(source, "climate.bedroom", 6) == 6
+
+
+@pytest.mark.asyncio
+async def test_presence_still_updates_while_flapping() -> None:
+    source = _flappy_source(allowed_domains=["person"])
+    touched = []
+    source.sessions.touch = lambda *a: touched.append(a)
+    await _flip_person(source, 5)
+    assert len(touched) == 5 and source.bus.qsize() == 3
+
+
+async def _flip_person(source, n):
+    for i in range(n):
+        old, new = ("not_home", "home") if i % 2 == 0 else ("home", "not_home")
+        await source.process_state_changed(state_changed("person.raka", old, new))
