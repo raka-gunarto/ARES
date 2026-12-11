@@ -45,6 +45,17 @@ class FilesystemMemory(BaseMemory):
 
         return resolved
 
+    @staticmethod
+    async def _run_grep(mode: str, pattern: str, directory: Path) -> tuple[int, bytes, bytes]:
+        """Run grep over directory with argv only (never a shell)."""
+        proc = await asyncio.create_subprocess_exec(
+            "grep", "-r", "-i", "-n", "-C", "1", mode, "-e", pattern, "--", str(directory),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+        return proc.returncode, stdout, stderr
+
     async def grep(self, pattern: str, scope: str = "all") -> str:
         """
         Search memory for pattern; scope: all|short|long.
@@ -64,31 +75,18 @@ class FilesystemMemory(BaseMemory):
         if not directory.exists():
             return "No matches."
 
-        # Run grep with safe argument handling
-        proc = await asyncio.create_subprocess_exec(
-            "grep",
-            "-r",
-            "-i",
-            "-n",
-            "-C",
-            "1",
-            "-e",
-            pattern,
-            "--",
-            str(directory),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-
-        stdout, stderr = await proc.communicate()
-
-        # Handle return codes
-        if proc.returncode == 1:
-            # No matches
-            return "No matches."
-        elif proc.returncode > 1:
-            # Error occurred
-            logger.debug(f"grep error (code {proc.returncode}): {stderr.decode(errors='replace')}")
+        # -E: the model writes alternations like `heat|thermostat`; basic grep
+        # treats `|` literally, and 336 of 336 such searches in the live trace
+        # came back "No matches". A pattern grep rejects (`foo(`) is retried
+        # as a literal string rather than reported as no matches.
+        returncode, stdout, stderr = await self._run_grep("-E", pattern, directory)
+        if returncode > 1:
+            logger.warning(f"memory grep: bad pattern {pattern!r}, retrying literally: "
+                           f"{stderr.decode(errors='replace').strip()}")
+            returncode, stdout, stderr = await self._run_grep("-F", pattern, directory)
+        if returncode != 0:
+            if returncode > 1:
+                logger.warning(f"memory grep error (code {returncode}): {stderr.decode(errors='replace')}")
             return "No matches."
 
         # Decode stdout

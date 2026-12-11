@@ -154,6 +154,22 @@ class TestGrep:
         assert result == "No matches."
 
 
+class TestGrepPatterns:
+    """The model searches with alternations; grep must treat them as regex."""
+
+    async def test_alternation_matches_either_word(self, tmp_path: Path) -> None:
+        memory = FilesystemMemory(tmp_path)
+        await memory.write("long-term/house.md", "The Heating runs on a timer")
+        result = await memory.grep("thermostat|heating|5am")
+        assert "Heating runs" in result
+
+    async def test_invalid_pattern_falls_back_to_literal(self, tmp_path: Path) -> None:
+        memory = FilesystemMemory(tmp_path)
+        await memory.write("notes.md", "call foo(bar) later")
+        assert "foo(bar)" in await memory.grep("foo(")
+        assert await memory.grep("zzz(") == "No matches."
+
+
 class TestGrepTruncation:
     """Verify grep truncation at 4000 characters."""
 

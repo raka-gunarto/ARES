@@ -18,7 +18,7 @@ class MemoryGrep(BaseTool):
         "properties": {
             "pattern": {
                 "type": "string",
-                "description": "Text pattern to search for in memory files",
+                "description": "Case-insensitive extended regex, e.g. `heating|thermostat` for either word",
             },
             "scope": {
                 "type": "string",
