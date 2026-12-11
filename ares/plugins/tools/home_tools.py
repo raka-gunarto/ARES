@@ -2,92 +2,11 @@ from __future__ import annotations
 
 import typing
 
-import httpx
-
 from ares.core.tool import BaseTool, ToolContext, ToolResult
-
-if typing.TYPE_CHECKING:
-    pass
-
-
-def _describe_error(e: Exception) -> str:
-    """Render an exception for the model, never as an empty string.
-
-    httpx's timeout/transport exceptions carry an empty `str()`, which used to
-    surface as a bare "Home error: " — the model could not tell a timeout from a
-    refused connection, so it retried blindly. A timed-out service call is the
-    dangerous case: HA may well have applied it, so say so and point at the
-    check rather than inviting a repeat.
-    """
-    if isinstance(e, httpx.TimeoutException):
-        return (
-            "timed out waiting for Home Assistant. The command may still have "
-            "been applied — check the entity with get_home_state before sending "
-            "it again."
-        )
-    text = str(e).strip()
-    return text or f"{type(e).__name__} (no detail)"
-
-
-def _fmt_attr_value(value: typing.Any, limit: int = 200) -> str:
-    """Render one HA attribute value, truncating runaway lists/strings so a
-    single noisy entity (e.g. a light's `effect_list`) can't flood the reply."""
-    s = str(value)
-    if len(s) > limit:
-        s = s[:limit] + "…"
-    return s
-
-
-# Home Assistant services take NAMED parameters, and the name differs per
-# service. The old code mapped a bare `value` to a literal `"value"` field for
-# everything except set_temperature — a field almost no HA service accepts — so
-# every `set_hvac_mode(value="off")` was a guaranteed 400 Bad Request. The live
-# trace shows the model then brute-forcing variants (`value`, `{"hvac_mode":..}`
-# nested under value, `data` and `value` together), burning a cycle each time.
-# Mapping the convenience field to the service's real parameter removes the
-# whole class of failure.
-_SERVICE_VALUE_FIELD: dict[str, str] = {
-    "set_temperature": "temperature",
-    "set_hvac_mode": "hvac_mode",
-    "set_fan_mode": "fan_mode",
-    "set_preset_mode": "preset_mode",
-    "set_swing_mode": "swing_mode",
-    "set_humidity": "humidity",
-    "set_percentage": "percentage",
-    "set_direction": "direction",
-    "set_cover_position": "position",
-    "set_cover_tilt_position": "tilt_position",
-    "select_option": "option",
-    "select_source": "source",
-    "volume_set": "volume_level",
-    "set_value": "value",  # number/input_number genuinely takes `value`
-}
-
-
-def _entity_attrs(state_obj: object) -> dict:
-    """Attributes of a state payload, tolerating None/malformed responses."""
-    if not isinstance(state_obj, dict):
-        return {}
-    attrs = state_obj.get("attributes")
-    return attrs if isinstance(attrs, dict) else {}
-
-
-def _climate_off_hint(attrs: dict) -> str:
-    """Suggest the working way to switch a climate entity off.
-
-    Grounded in the live trace: this household's AC reports
-    `supported_features: 9` — no `turn_off` service at all, so every
-    `climate.turn_off` returned HTTP 500. When `hvac_modes` lists `off`, name
-    the call that actually works instead of leaving the model to guess.
-    """
-    modes = attrs.get("hvac_modes")
-    if isinstance(modes, list) and "off" in modes:
-        return (
-            f" This entity's hvac_modes are {modes}; switch it off with "
-            "action='set_hvac_mode', data={'hvac_mode':'off'} — it has no "
-            "working turn_off service."
-        )
-    return ""
+from ares.plugins.tools.home_confirm import (  # noqa: F401  (re-exported for tests)
+    _SERVICE_VALUE_FIELD, _climate_off_hint, _describe_error, _entity_attrs, _fmt_attr_value,
+    confirm_change,
+)
 
 
 class GetHomeState(BaseTool):
@@ -304,19 +223,12 @@ class ControlDevice(BaseTool):
                 data.setdefault(field, value)
 
             # Call the service
-            result = await svc.call_service(domain, action, entity_id, data)
+            await svc.call_service(domain, action, entity_id, data)
 
-            # Report the resulting state so the caller can confirm it took effect,
-            # rather than dumping HA's raw changed-entities array.
-            new_state = None
-            if isinstance(result, list):
-                for s in result:
-                    if isinstance(s, dict) and s.get("entity_id") == entity_id:
-                        new_state = s.get("state")
-                        break
-            if new_state is not None:
-                return ToolResult(True, f"{action} sent to {entity_id}; state is now '{new_state}'.")
-            return ToolResult(True, f"{action} sent to {entity_id}.")
+            # HA accepts the call before the device acts on it: read it back so
+            # the model says "done" only when the entity shows it (spec §6.2).
+            note = await confirm_change(svc, entity_id, domain, action, data)
+            return ToolResult(True, f"{action} sent to {entity_id}.{note}")
 
         except Exception as e:
             # A bare failure leaves the model unable to tell "nothing happened"

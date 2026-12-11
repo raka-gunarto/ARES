@@ -35,8 +35,17 @@ class _FakeHAService(HAService):
 
     async def call_service(self, domain, service, entity_id, data):
         self.calls.append((domain, service, entity_id, dict(data)))
-        # Mimic HA returning the changed entity's new state.
-        return [{"entity_id": entity_id, "state": data.get("hvac_mode", "on")}]
+        # Mimic a device that applies the command (unless told to ignore it).
+        if entity_id in self._states and not self.ignores_commands:
+            entity = self._states[entity_id]
+            if "hvac_mode" in data:
+                entity["state"] = data["hvac_mode"]
+            for key in ("temperature", "fan_mode"):
+                if key in data:
+                    entity["attributes"][key] = data[key]
+        return []
+
+    ignores_commands = False
 
 
 def _ctx(svc):
@@ -74,8 +83,8 @@ async def test_data_passthrough_sends_named_field():
     assert r.ok is True
     # The named field reaches HA verbatim — this is what 400'd before.
     assert svc.calls == [("climate", "set_hvac_mode", "climate.living_room", {"hvac_mode": "off"})]
-    # And the result reports the resulting state for confirmation.
-    assert "state is now 'off'" in r.content
+    # No such entity in the fake, so nothing to read back: just "sent".
+    assert r.content == "set_hvac_mode sent to climate.living_room."
 
 
 async def test_value_backcompat_set_temperature():
@@ -300,3 +309,49 @@ async def test_timeout_still_warns_it_may_have_applied():
     assert r.ok is False
     assert "may still have been applied" in r.content
     assert r.content.strip() != "Home error:", "must never be empty (63x in the trace)"
+
+
+# ---- control_device: read back before claiming it's done (v1.25) ----------
+
+def _house():
+    import copy
+    return _FakeHAService(copy.deepcopy(_CLIMATE))
+
+
+async def test_applied_command_is_confirmed():
+    r = await ControlDevice().run(_ctx(_house()), entity_id="climate.living_room",
+                                  action="set_hvac_mode", data={"hvac_mode": "heat"})
+    assert r.ok and "Confirmed: state 'heat'" in r.content
+
+
+async def test_ignored_command_is_reported_not_confirmed():
+    # Dec 6: the bedroom unit stayed off after the 5am restore was "sent".
+    svc = _house()
+    svc.ignores_commands = True
+    r = await ControlDevice().run(_ctx(svc), entity_id="climate.living_room",
+                                  action="set_temperature", data={"temperature": 23})
+    assert r.ok and "NOT confirmed" in r.content
+    assert "temperature 21.0 (wanted '23')" in r.content
+
+
+async def test_numbers_compare_as_numbers():
+    r = await ControlDevice().run(_ctx(_house()), entity_id="climate.living_room",
+                                  action="set_temperature", value="21.0")
+    assert "Confirmed" in r.content
+
+
+async def test_unknown_expectation_just_reports_the_state():
+    r = await ControlDevice().run(_ctx(_house()), entity_id="climate.living_room",
+                                  action="turn_on")
+    assert "Read back: state 'cool'" in r.content
+
+
+async def test_read_back_failure_is_reported_not_raised():
+    svc = _house()
+
+    async def boom(entity_id):
+        raise RuntimeError("HA down")
+    svc.get_state = boom
+    r = await ControlDevice().run(_ctx(svc), entity_id="climate.living_room",
+                                  action="set_hvac_mode", data={"hvac_mode": "off"})
+    assert r.ok and "Could not read it back" in r.content
