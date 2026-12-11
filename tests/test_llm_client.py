@@ -50,3 +50,47 @@ async def test_usage_is_kept_off_the_reply():
 async def test_missing_usage_is_none():
     llm, _, _ = await call("m", {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
     assert llm.last_usage is None
+
+
+def _scripted(responses):
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return responses.pop(0)
+    return sent, handler
+
+
+OK = httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+
+def _poor(afford):
+    return httpx.Response(402, json={"error": {"code": 402, "message": (
+        f"This request requires more credits, or fewer max_tokens. You requested "
+        f"up to 32000 tokens, but can only afford {afford}.")}})
+
+
+async def _chat(responses, max_retries=0):
+    sent, handler = _scripted(responses)
+    llm = LLMClient("https://llm.invalid/v1", "k", "m", max_retries=max_retries, max_tokens=32000)
+    llm._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        return sent, await llm.chat([{"role": "user", "content": "hi"}])
+    finally:
+        await llm.aclose()
+
+
+async def test_low_credit_retries_within_what_it_can_afford():
+    # Nov 2026: four days down with 31718 tokens' worth of credit left.
+    sent, reply = await _chat([_poor(31718), OK])
+    assert reply["content"] == "ok"
+    assert [b["max_tokens"] for b in sent] == [32000, 31718 - 64]
+
+
+async def test_exhausted_credit_raises_a_credit_error():
+    import pytest
+    from ares.core.llm.client import LLMCreditError
+    with pytest.raises(LLMCreditError):
+        await _chat([_poor(200)])
+    with pytest.raises(LLMCreditError):  # still refused after shrinking: no loop
+        await _chat([_poor(5000), _poor(4000)], max_retries=2)

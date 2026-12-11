@@ -118,6 +118,18 @@ PROGRESS_NUDGE = (
 # application). So before the cap the agent stops tool use and asks for a
 # report the person can act on and a follow-up turn can resume from. A fixed
 # code constant, user-role for the same reason as PROGRESS_NUDGE.
+# A monitoring check answered without reading anything is a guess: the trace
+# has ARES quoting temperatures and closing watches from memory, then later
+# admitting it never looked. Tools that only talk or discover don't count.
+NON_READING_TOOLS = frozenset({"speak", "announce", "send_notification", "search_tools"})
+READ_FIRST_NOTE = (
+    "[SYSTEM NOTE — automatic] This is a timed check on a watch, and you have not "
+    "looked at anything yet. Read the watched thing now with a tool (for example "
+    "get_home_state for a temperature, or the page for a web watch), then decide. "
+    "Do not answer from memory or from earlier turns."
+)
+
+
 WRAP_UP_NOTE = (
     "[SYSTEM NOTE — automatic, not typed by the person] This request has run for "
     "a long time and is about to be cut off, so stop using tools now. Tell the "

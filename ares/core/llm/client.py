@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import re
+
 import httpx
 
 from ares.core.utils.logging import get_logger
@@ -39,6 +41,28 @@ class LLMError(Exception):
     """Raised when LLM communication fails after retries."""
 
     pass
+
+
+class LLMCreditError(LLMError):
+    """The provider refused the call for lack of credit (HTTP 402)."""
+
+
+# OpenRouter's 402 names what the balance still covers: "You requested up to
+# 32000 tokens, but can only afford 31718." ARES was down for four days in
+# Nov 2026 with that much left; one retry inside the affordable amount keeps
+# it answering while the operator tops up.
+_AFFORD_RE = re.compile(r"can only afford (\d+)")
+_AFFORD_MARGIN = 64
+MIN_AFFORDABLE_TOKENS = 1024
+
+
+def affordable_max_tokens(text: str) -> int | None:
+    """The reduced max_tokens a 402 body allows, or None if too small to use."""
+    m = _AFFORD_RE.search(text or "")
+    if not m:
+        return None
+    tokens = int(m.group(1)) - _AFFORD_MARGIN
+    return tokens if tokens >= MIN_AFFORDABLE_TOKENS else None
 
 
 class LLMClient:
@@ -119,10 +143,22 @@ class LLMClient:
         # Retry loop: attempt up to max_retries + 1 times
         last_error: str | None = None
         self.last_usage = None
+        shrunk = False
         for attempt in range(self.max_retries + 1):
             try:
                 log.debug(f"LLM chat attempt {attempt + 1}/{self.max_retries + 1}")
                 response = await self._client.post(url, json=body, headers=headers)
+
+                # Out of credit: retry once inside what the balance covers.
+                if response.status_code == 402 and not shrunk:
+                    affordable = affordable_max_tokens(response.text)
+                    if affordable is not None:
+                        shrunk = True
+                        log.warning(f"LLM credit low: retrying with max_tokens={affordable}")
+                        body["max_tokens"] = affordable
+                        response = await self._client.post(url, json=body, headers=headers)
+                if response.status_code == 402:
+                    raise LLMCreditError(f"Out of LLM credit: HTTP 402: {response.text}")
 
                 # Rate limited: back off (honouring a short Retry-After) and retry.
                 if response.status_code == 429:
