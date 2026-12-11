@@ -15,6 +15,9 @@ class Session:
     active_channel: ChannelType = ChannelType.CONSOLE
     current_room: str | None = None
     history: list[dict] = dataclasses.field(default_factory=list)
+    # Tools found via search_tools (or called by name) this conversation; they
+    # stay loaded until the history is cleared.
+    loaded_tools: set[str] = dataclasses.field(default_factory=set)
     last_activity: datetime = dataclasses.field(
         default_factory=lambda: datetime.now(timezone.utc)
     )
@@ -57,6 +60,7 @@ class SessionManager:
         elapsed = datetime.now(timezone.utc) - session.last_activity
         if elapsed > timedelta(minutes=self.timeout_minutes):
             session.history = []
+            session.loaded_tools = set()
 
         return session
 

@@ -11,7 +11,7 @@ import typing
 from datetime import datetime
 
 from ares.core.prompt import build_subagent_prompt
-from ares.core.tool import ToolContext, ToolResult
+from ares.core.tool import ToolContext, ToolResult, run_tool
 from ares.core.utils.logging import get_logger
 
 if typing.TYPE_CHECKING:
@@ -46,6 +46,7 @@ SUBAGENT_ALLOWED_TOOLS = frozenset(
         "get_privilege_requests",
         "get_pr_status",
         "fetch_page",
+        "web_search",
         "report_progress",
     }
 )
@@ -183,10 +184,7 @@ async def run_loop(manager, task: Task) -> str:
                     registry=manager.registry,
                     services=manager.services,
                 )
-                try:
-                    result = await by_name[name].run(ctx, **args)
-                except Exception as e:
-                    result = ToolResult(False, f"error: {e}")
+                result = await run_tool(by_name[name], ctx, args)
 
             if name == "search_tools" and args is not None:
                 # Discovery cannot widen the boundary.

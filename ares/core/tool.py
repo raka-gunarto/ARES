@@ -37,6 +37,50 @@ class BaseTool(abc.ABC):
         pass
 
 
+def _arg_list(tool: BaseTool) -> str:
+    props = (tool.parameters or {}).get("properties", {})
+    required = set((tool.parameters or {}).get("required", []))
+    return ", ".join(f"{p} (required)" if p in required else p for p in props) or "none"
+
+
+def argument_error(tool: BaseTool, args: dict) -> str | None:
+    """Say plainly what is wrong with a call's arguments, or None if nothing is.
+
+    A bare `error: 'entity_id'` (a KeyError's text) once read to the model as
+    "this tool does not exist": it closed a task and told the household its
+    earlier retries never happened (2026-12-11). Name the missing argument,
+    what was passed, and what the tool takes, so the next call is right.
+    """
+    required = (tool.parameters or {}).get("required", [])
+    missing = [p for p in required if args.get(p) in (None, "")]
+    if not missing:
+        return None
+    return (
+        f"error: {tool.name} is missing required argument(s): {', '.join(missing)}. "
+        f"You passed: {', '.join(args) or 'nothing'}. {tool.name} takes: {_arg_list(tool)}. "
+        "The tool works; call it again with the right argument names."
+    )
+
+
+async def run_tool(tool: BaseTool, ctx: ToolContext, args: dict) -> ToolResult:
+    """Check the arguments, run the tool, and turn a crash into a readable error."""
+    problem = argument_error(tool, args)
+    if problem:
+        return ToolResult(False, problem)
+    try:
+        return await tool.run(ctx, **args)
+    except KeyError as e:
+        return ToolResult(False, (
+            f"error: {tool.name} needed argument {e} and did not get it. "
+            f"{tool.name} takes: {_arg_list(tool)}. The tool works; call it again."
+        ))
+    except TypeError as e:
+        return ToolResult(False, f"error: {tool.name} got bad arguments ({e}). "
+                                 f"It takes: {_arg_list(tool)}.")
+    except Exception as e:
+        return ToolResult(False, f"error: {e}")
+
+
 @dataclasses.dataclass
 class ToolContext:
     """Context injected per tool call."""

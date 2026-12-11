@@ -22,7 +22,7 @@ from ares.core.prompt import (
 )
 from ares.core.router import ResponseRouter
 from ares.core.session import SessionManager
-from ares.core.tool import ToolContext, ToolRegistry, ToolResult
+from ares.core.tool import ToolContext, ToolRegistry, ToolResult, run_tool
 from ares.core.trace import NullTracer, Tracer
 from ares.core.utils.logging import get_logger
 from ares.core.utils.text import unspoken_final
@@ -166,8 +166,15 @@ class Agent:
             )
 
             # STEP 6
+            # Tools found by search_tools stay loaded for the conversation. Loaded
+            # per turn only, the model saw its own earlier control_device calls in
+            # history, no such tool in hand, and concluded it had none (§5).
             active = self.registry.core_tools()
             active_names = {t.name for t in active}
+            for loaded in sorted(session.loaded_tools):
+                if loaded not in active_names and (t := self.registry.get(loaded)) is not None:
+                    active.append(t)
+                    active_names.add(loaded)
             iterations, started = 0, time.monotonic()
             quiet_rounds, nudged = 0, False
             spoke = False
@@ -232,10 +239,11 @@ class Agent:
                                 router=self.router, memory=self.memory, tasks=self.tasks,
                                 registry=self.registry, services=self.services,
                             )
-                            try:
-                                result = await tool.run(ctx, **args)
-                            except Exception as e:
-                                result = ToolResult(False, f"error: {e}")
+                            result = await run_tool(tool, ctx, args)
+                            if name not in active_names:  # called by name: keep it loaded
+                                active.append(tool)
+                                active_names.add(name)
+                                session.loaded_tools.add(name)
 
                     self.tracer.emit("tool", event_id=event.id, name=name, arguments=args,
                                      ok=result.ok, result=result.content)
@@ -251,6 +259,7 @@ class Agent:
                             if t.name not in active_names:
                                 active.append(t)
                                 active_names.add(t.name)
+                            session.loaded_tools.add(t.name)
 
                     messages.append({
                         "role": "tool", "tool_call_id": tc.get("id"),
