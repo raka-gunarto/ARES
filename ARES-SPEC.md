@@ -1,4 +1,4 @@
-# ARES — Implementation Specification v1.25
+# ARES — Implementation Specification v1.26
 
 **ARES: Automated Request Execution System.** A self-hosted, always-on, event-driven
 personal AI agent. This document is the complete, authoritative specification for the
@@ -232,6 +232,8 @@ ares/
         comms_tools.py
         shell_tools.py   # run_shell (sandboxed)                        §15
         browser_tools.py # fetch_page (stateless)                       §6.6
+        web_search.py    # web_search (via fetch_page's renderer)       §6.6
+        web_extract.py   # page text, links, search-result parsing
         browser_tool.py  # browser (stateful)                           §6.6
         browser_session.py # the one persistent Chromium session
         browser_launch.py  # launch command + prod user-separation check
@@ -646,15 +648,22 @@ final call; a test pins the margin at 120 s or more.
      <compact json payload>
      ```
 5. `messages = [system] + session.history + [event_message]`.
-6. `active = registry.core_tools()`; `iterations = 0`.
+6. `active = registry.core_tools()` plus every tool in `session.loaded_tools`
+   (v1.26: tools found by `search_tools` or called by name earlier in this
+   conversation; cleared with the history on session timeout); `iterations = 0`.
 7. Loop: call `llm.chat(fit(messages), to_oai_schema(active))` — the context
    guard fits `messages` to the input budget on every call (system prompt never
    trimmed; see "Context guard" above).
    - If the reply has tool calls: execute each **sequentially** via
-     `registry.get(name).run(ctx, **args)`; unknown tool or bad args →
-     `ToolResult(ok=False, content="error: ...")` (never raise). Append the
-     assistant message and (capped) tool results to `messages`. If a call was
-     `search_tools`, extend `active` with the returned tools (deduped).
+     `tool.run_tool(registry.get(name), ctx, args)`; unknown tool or bad args →
+     `ToolResult(ok=False, content="error: ...")` (never raise). `run_tool`
+     checks the schema's `required` arguments first and names what is missing,
+     what was passed and what the tool takes; a `KeyError`/`TypeError` from the
+     tool gets the same treatment (v1.26: a bare `error: 'entity_id'` read to the
+     model as "no such tool"). Append the assistant message and (capped) tool
+     results to `messages`. If a call was `search_tools`, extend `active` with
+     the returned tools (deduped) and add them to `session.loaded_tools`; a
+     registered tool called by name that was not active is added the same way.
      `iterations += 1`; reinject `RULES_REMINDER` every 20 iterations; on a
      user-initiated event append `PROGRESS_NUDGE` after 4 rounds in a row without
      a successful `speak` (see above); if
@@ -752,6 +761,17 @@ HOW YOU ACT
 - Check memory before claiming you don't know something about the person or the
   home. Open a task whenever you are waiting on someone or something. Keep spoken
   replies brief and natural.
+- To look something up online, start with `web_search` and open the best
+  results; never guess a site's URLs. For a price, a deal or a comparison, open
+  the official site and the main resellers' pages (a search snippet is not a
+  price), then answer with the figures and where each came from. Bring back the
+  answer, not instructions to go and look: if a page fails, try the next
+  source, and ask only what you cannot find out.
+- Your earlier replies in this conversation, and the tools noted under them,
+  really happened. Build on them; don't disown or "correct" them unless a fresh
+  read shows they were wrong.
+- When the person tells you how to do something from now on, or states a lasting
+  preference, write it to long-term memory in the same turn.
 - Delegate long work instead of grinding it out inline: when answering needs
   several web pages, a sweep through source or memory, or watching something
   that plays out over minutes, call `spawn_subagent` at the start of the turn
@@ -893,11 +913,14 @@ lives under `/var/lib/ares` with the rest of the daemon's private state.
 
 ## 5. Core Tools (always in context)
 
-Six tools defined in `plugins/tools/core_tools.py`, plus (since v1.4) the four
+Seven tools defined in `plugins/tools/core_tools.py`, plus (since v1.4) the four
 recall/store memory tools defined in `plugins/tools/memory_tools.py`, plus
-(since v1.8) `run_shell` and `fetch_page`, plus (since v1.16) `browser` —
-thirteen tools total, all `core = True`, all always loaded into the LLM context
-(no `search_tools` step required). `run_shell` (§15) and `fetch_page` (§6.6) are
+(since v1.8) `run_shell` and `fetch_page`, plus (since v1.16) `browser`, plus
+(since v1.26) `web_search` and the home tools `get_home_state` and
+`control_device` — all `core = True`, all always loaded into the LLM context
+(no `search_tools` step required). The home tools are core because the home is
+the main use: loaded per turn only, ARES twice told the household it had no
+thermostat tool (2026-12-11). `run_shell` (§15) and `fetch_page` (§6.6) are
 core because both are routine and both were being missed behind the discovery
 step; neither gains any privilege from the promotion — both still execute only
 as the sandbox user. `browser` (§6.6) runs as its own `ares-browser` user and
@@ -923,8 +946,9 @@ The four core memory tools (`memory_grep`, `memory_read`, `memory_list`,
 
 ## 6. Discoverable Tools (loaded via `search_tools`)
 
-All `core = False` **except** the four memory recall/store tools in §6.1 and
-the two web tools in §6.6, which are `core = True` and always in context per §5. Keywords shown are the
+All `core = False` **except** the four memory recall/store tools in §6.1,
+`get_home_state` and `control_device` in §6.3, and the three web tools in §6.6,
+which are `core = True` and always in context per §5. Keywords shown are the
 minimum set; implementers may add synonyms but never remove listed ones.
 
 ### 6.1 `memory_tools.py`
@@ -954,8 +978,8 @@ Keywords still apply so `search_tools` surfaces `memory_delete` when relevant.
 
 | name | params | keywords | behaviour |
 |---|---|---|---|
-| `get_home_state` | `entity_id: string?`, `domain: string?`, `attributes: string[]?` | home, state, status, temperature, light, door, sensor, house | One entity's state + **all** its attributes (or the `attributes` keys, `['*']` = all), or all states in a domain (capped at 50 lines; state-only unless `attributes` given). No args → the filtered snapshot summary. |
-| `control_device` | `entity_id: string`, `action: string`, `data: object?`, `value: string?` | home, control, turn, switch, light, set, heating, lock, open, close | Maps to `call_service`; `data` is passed verbatim as the service's named fields (e.g. `set_hvac_mode` + `{hvac_mode:"off"}`). `value` is a back-compat convenience (e.g. `set_temperature`+value). After a successful call it reads the entity back after 1.5 s, and again after 3 s more if it does not yet show the request (`home_confirm.confirm_change`), and appends "Confirmed: state 'heat', temperature 21…", "NOT confirmed: … still shows …" with advice to re-check before saying it is done, or "Read back: …" when the service implies no checkable value (v1.25). HA accepts a call before the device acts, and the bedroom AC often ignores it. |
+| `get_home_state` | `entity_id: string?`, `domain: string?`, `attributes: string[]?` | home, state, status, temperature, light, door, sensor, house | (v1.26, core) One entity's state + **all** its attributes (or the `attributes` keys, `['*']` = all), or all states in a domain (capped at 50 lines; state-only unless `attributes` given). No args → the filtered snapshot summary. |
+| `control_device` | `entity_id: string`, `action: string`, `data: object?`, `value: string?` | home, control, turn, switch, light, set, heating, lock, open, close | (v1.26, core) Maps to `call_service`; `data` is passed verbatim as the service's named fields (e.g. `set_hvac_mode` + `{hvac_mode:"off"}`). `value` is a back-compat convenience (e.g. `set_temperature`+value). After a successful call it reads the entity back after 1.5 s, and again after 3 s more if it does not yet show the request (`home_confirm.confirm_change`), and appends "Confirmed: state 'heat', temperature 21…", "NOT confirmed: … still shows …" with advice to re-check before saying it is done, or "Read back: …" when the service implies no checkable value (v1.25). HA accepts a call before the device acts, and the bedroom AC often ignores it. |
 | `list_devices` | `domain: string?` | home, devices, entities, list, available | Entity ids + friendly names, capped at 80 lines. |
 | `camera_snapshot` | `camera_entity: string` | camera, snapshot, look, see, check, picture, view | Fetches a snapshot via HA REST, saves to a temp file, returns `ok=True` with a short text description path note. v1: the LLM gets `"Snapshot saved: {path} ({bytes} bytes)"` — vision analysis is out of scope. |
 
@@ -980,14 +1004,17 @@ If the service is missing from `ctx.services`, every home tool returns
 
 ### 6.6 `browser_tools.py` + `browser_tool.py` — web access
 
-Both tools are `core = True` (§5) and are registered only when the `browser`
-plugin is enabled; `browser` additionally needs `browser_user` in prod.
-`fetch_page` is a stateless one-shot read; `browser` is one persistent session
-shared with the dashboard's live view (§17).
+All three tools are `core = True` (§5) and are registered only when the
+`browser` plugin is enabled; `browser` additionally needs `browser_user` in
+prod. `fetch_page` is a stateless one-shot read; `web_search` renders a
+search-results page through `fetch_page`'s sandboxed renderer; `browser` is one
+persistent session shared with the dashboard's live view (§17). Parsing (visible
+text, links, result pages) is stdlib-only in `web_extract.py`.
 
 | name | params | keywords | behaviour |
 |---|---|---|---|
-| `fetch_page` | `url: string`, `raw_html: boolean?`, `timeout_s: integer?` | browse, web, page, url, fetch, site, website, internet, lookup, scrape, html | Renders a **public** http(s) page with a headless Chromium (JavaScript runs) and returns its visible text, capped at 6000 chars and prefixed with an untrusted-data banner. `raw_html` returns the DOM instead. Runs as the sandbox user through the §15 runner in a throwaway profile — never as the daemon uid. Presents as ordinary desktop Chromium (see below). The URL is vetted up front (every resolved address global, a web port) so the model gets a clear refusal, and then every connection the page makes — subresources, redirects, scripts — goes through a per-call egress proxy (`browser_proxy.py`, below) that repeats that vetting and connects only to the address it vetted; the daemon shares a link with Home Assistant, the dashboard and the updater hook, and DNS rebinding cannot swap an internal host in after the check. Chromium is an external binary, so this adds **no** dependency under §12. |
+| `fetch_page` | `url: string`, `raw_html: boolean?`, `timeout_s: integer?` | browse, web, page, url, fetch, site, website, internet, lookup, scrape, html | Renders a **public** http(s) page with a headless Chromium (JavaScript runs) and returns its visible text, capped at 6000 chars and prefixed with an untrusted-data banner, followed by up to 30 of the page's links as `text → absolute URL` (≤2500 chars; v1.26 — text alone dropped every link, so the model guessed URLs). `raw_html` returns the DOM instead. A page that comes back blocked (under 200 chars of text, or a bot-check/consent marker) is reported `ok=False`; since v1.26, when `browser` is wired in and the call comes from a conversation (`ctx.session` set — never a subagent), it is first re-opened with `browser open` and that snapshot is returned, labelled as such. Runs as the sandbox user through the §15 runner in a throwaway profile — never as the daemon uid. Presents as ordinary desktop Chromium (see below). The URL is vetted up front (every resolved address global, a web port) so the model gets a clear refusal, and then every connection the page makes — subresources, redirects, scripts — goes through a per-call egress proxy (`browser_proxy.py`, below) that repeats that vetting and connects only to the address it vetted; the daemon shares a link with Home Assistant, the dashboard and the updater hook, and DNS rebinding cannot swap an internal host in after the check. Chromium is an external binary, so this adds **no** dependency under §12. |
+| `web_search` | `query: string`, `max_results: integer?` (default 8, max 15) | search, web, internet, google, lookup, find, online | (v1.26, core) Renders `html.duckduckgo.com/html/?q=…` with `fetch_page`'s renderer (same sandbox user, egress proxy and throwaway profile — no new network path), and parses organic results (ads skipped, the `uddg` redirect decoded). No results or an error → the same through `www.bing.com/search` (its `/ck/a?u=a1<base64url>` redirect decoded). Returns numbered `title / URL / snippet` (snippets ≤300 chars) under an untrusted-data banner; every engine failing → `ok=False` naming each failure. |
 | `browser` | `action: enum[open, read, click, click_text, type, select, key, scroll, back, forward, close]`, `url: string?`, `ref: integer?`, `text: string?`, `submit: boolean?`, `clear: boolean?`, `key: enum?`, `direction: enum[down, up]?` | browser, browse, web, click, form, login, site, website, page | (v1.16, core) Drives ONE persistent headless Chromium session (`browser_session.py`) shared with the dashboard live view. The page stays open between calls; the profile (cookies, logins) lives in `ares-browser`'s home and survives restarts. Every action returns a snapshot — URL, title, visible text with interactive elements tagged `[n]`, capped at 8000 chars and windowed around the scroll position with any open dialog first (see "Page snapshot" below), under an untrusted-data banner; password field values are never reported. `click_text(text)` clicks the visible element best matching `text`, for what the snapshot cannot show. A ref that no longer exists returns the error together with the current page. Input is DevTools mouse/keyboard events; a covered element falls back to a JS click. Every connection goes through the in-daemon egress proxy (`browser_proxy.py`): host resolved by the proxy, any non-global answer or a port outside 80/443/8080/8443 refused, connection made only to the vetted address; `--proxy-bypass-list=<-loopback>`, `--disable-quic` and `disable_non_proxied_udp` WebRTC keep traffic on it. DevTools over `--remote-debugging-pipe`; downloads denied; presents as ordinary desktop Chromium (see below); each DevTools command times out (20 s) and each action is capped at 60 s so a hung page cannot wedge the worker. Launch: prod `sudo -n -u {browser_user} /usr/local/sbin/ares-browser-runner {fixed template}`; prod refuses if `browser_user` is empty, the daemon uid, or the `run_shell` sandbox user. Refuses while the operator has control (§17). Closes after `session_idle_close_s` idle (profile kept); session-only cookies do not survive a close. Not available to subagents (§20.2). |
 
 **Egress proxy (`browser_proxy.py`).** A page opens connections the daemon never
@@ -2168,7 +2195,9 @@ adds it here deliberately.
 Allowed: `search_tools`, `memory_grep`, `memory_read`, `memory_list`,
 `get_home_state`, `list_devices`, `get_active_tasks`, `get_task_history`,
 `get_weather`, `get_calendar`, `read_source`, `get_privilege_requests`,
-`get_pr_status`, `fetch_page`, and the subagent-only `report_progress`.
+`get_pr_status`, `fetch_page`, `web_search` (v1.26), and the subagent-only
+`report_progress`. A subagent's `fetch_page` never falls back to the signed-in
+`browser` (§6.6).
 
 Excluded, deliberately: everything that speaks (`speak`, `announce`, `send_notification`,
 `place_call`, `end_call`, `send_sip_message`), everything that acts on the house
@@ -2576,5 +2605,28 @@ to 2026-12-10) found still hurting usefulness (§4.9, §4.10, §6, §6.3, §7.3,
 `agent.py`, `home_tools.py` and `home_assistant.py` were split
 (`core/context.py`, `tools/home_confirm.py`, `sources/ha_service.py`) to stay
 under 400 lines. No new dependency.
+
+v1.26 (operator-authorised, including the RULES change) cuts the hand-holding
+the operator hit on 2026-12-11: one ticket-price question took six messages
+("search the internet instead", "use the browser", "look my guy if fetch page
+is erroring you out just use the browser"), and the thermostat watch closed
+itself after telling the household its real retries "never happened".
+Changes:
+- New core `web_search` (§6.6). ARES had no search tool: it guessed site URLs
+  that 404'd, and a results page read through `fetch_page` lost every link.
+- `fetch_page` lists the page's links, and in a conversation re-opens a blocked
+  page in `browser` itself (§6.6).
+- Tools stay loaded for the conversation once found or called (§4.10 step 6),
+  and `get_home_state`/`control_device` are core (§5, §6.3).
+- Missing or misnamed arguments get a readable error that says the tool works
+  (§4.10 step 7). `error: 'entity_id'` was taken as "no home-control tool".
+- RULES (§4.11): search first and never guess URLs; for prices open the
+  official site and resellers' pages and bring back the answer; earlier replies
+  and their noted tools really happened, so don't disown them (the persona's
+  "only claim a check happened if you ran it this turn" had it retracting
+  figures it had read a turn before); save "from now on" instructions to
+  long-term memory ("Will do, browser from now on" was never written down).
+- Subagents may use `web_search` (§20.2).
+`browser_tools.py` text helpers moved to `web_extract.py`. No new dependency.
 
 *End of specification.*

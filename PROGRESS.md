@@ -1,21 +1,20 @@
 # ARES Build Progress
 
-Spec: `ARES-SPEC.md` v1.24. Read spec §0 (rules) before every session. This file
+Spec: `ARES-SPEC.md` v1.26. Read spec §0 (rules) before every session. This file
 is the single source of truth for build state. Protocol: spec §11. The
 deployment/security layer is M10–M13; read spec §14 before touching any of it.
 
 ## Current
 
-*** ALL COMPLETE — M0–M13 + v1.2 … v1.25. Nothing is in progress. ***
+*** ALL COMPLETE — M0–M13 + v1.2 … v1.26. Nothing is in progress. ***
 
-Last change: v1.25 (operator-authorised, no RULES change). These are fixes from
-a review of the whole trace:
-- memory_grep handles `a|b` searches;
-- running out of OpenRouter credit is retried and then reported;
-- watch checks must read before they answer;
-- control_device confirms the device changed;
-- HA events are flap-limited;
-- send_notification refuses near-repeats.
+Last change: v1.26 (operator-authorised, with a RULES change). It cuts the
+hand-holding on simple requests:
+- core `web_search`;
+- fetch_page lists links and falls back to the browser;
+- tools stay loaded for the conversation, and the home tools are core;
+- argument errors are readable;
+- RULES lines on research, earlier replies, and "from now on" preferences.
 Details under `## History`.
 
 Next action: none queued. New work starts from an operator request; spec changes
@@ -38,6 +37,44 @@ Open (non-blocking):
    containment.
 
 ## History
+
+### v1.26 — less hand-holding for simple research (2026-12-11)
+
+Asked: "it needed so much handholding", then "do it and iterate a bit more,
+just try to do basic research tasks like the one i did for tickets". That
+morning one ticket question took six messages:
+- ARES guessed site URLs, which 404'd;
+- fetch_page dropped every link, so even a DuckDuckGo page led to guesses;
+- it said "will do, browser from now on" and never saved it.
+Separately, the thermostat watch read `error: 'entity_id'` (a misnamed
+argument) as "no home-control tool". It closed the task and told the household
+its real retries never happened. Changes:
+- **`web_search`** (core, `tools/web_search.py`): renders DuckDuckGo's HTML
+  results through fetch_page's sandboxed renderer, with Bing as the fallback,
+  and returns title, URL and snippet. Parsing is in `tools/web_extract.py`.
+- **fetch_page:**
+  - appends up to 30 page links;
+  - in a conversation (never a subagent), re-opens a blocked page in `browser`.
+- **Tools stay loaded.** `session.loaded_tools` keeps what search_tools found or
+  the model called by name until the history clears. `get_home_state` and
+  `control_device` are core.
+- **`tool.run_tool`**: checks required arguments and turns KeyError/TypeError
+  into "missing X, you passed Y, it takes Z, the tool works".
+- **RULES:**
+  - search first, never guess URLs, open the official site and resellers'
+    pages, and bring back the answer;
+  - earlier replies and their noted tools really happened. The live persona's
+    "only claim a check happened if you ran it this turn" had it retracting
+    prices it read one turn earlier;
+  - save "from now on" instructions to long-term memory.
+- Subagents may use `web_search`.
+
+Tested with a local harness. It used the real agent loop, Haiku 5.5, the live
+persona, a copy of ARES's memory, and Playwright's Chromium. Thirteen research
+tasks (tickets, trains, museum hours, phones, cinema, hotels, a three-turn
+follow-up and others) were each answered from one message in 10–60 s, with
+figures from opened pages. Before the change, the same ticket request needed
+five follow-ups.
 
 ### v1.25 — fixes from a review of the whole trace (2026-12-11)
 
