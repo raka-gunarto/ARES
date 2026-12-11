@@ -6,13 +6,16 @@ deployment/security layer is M10–M13; read spec §14 before touching any of it
 
 ## Current
 
-*** ALL COMPLETE — M0–M13 + v1.2 … v1.24. Nothing is in progress. ***
+*** ALL COMPLETE — M0–M13 + v1.2 … v1.25. Nothing is in progress. ***
 
-Last change: v1.24 (operator-authorised, RULES change included) — ARES no
-longer talks out loud by default: the router never falls back to the speaker,
-and a new `announce` tool speaks aloud when ARES chooses. Ambient turns (task
-checks, home changes) stay quiet unless there is news. History records the
-tools each turn ran, and the browser waits for script-built pages to render.
+Last change: v1.25 (operator-authorised, no RULES change). These are fixes from
+a review of the whole trace:
+- memory_grep handles `a|b` searches;
+- running out of OpenRouter credit is retried and then reported;
+- watch checks must read before they answer;
+- control_device confirms the device changed;
+- HA events are flap-limited;
+- send_notification refuses near-repeats.
 Details under `## History`.
 
 Next action: none queued. New work starts from an operator request; spec changes
@@ -28,13 +31,67 @@ Open (non-blocking):
    intent strategy has never run against real audio and is likely non-functional;
    treat voice as unverified if it is ever enabled.
  - Files over the §0 400-line limit, left as-is by operator choice (2026-09-13):
-   sip/client.py, sources/home_assistant.py, tools/home_tools.py,
-   tools/selfedit_tools.py, instance/main.py.
+   sip/client.py, tools/selfedit_tools.py, instance/main.py.
+   (home_assistant.py and home_tools.py were split in v1.25 when they changed.)
  - Browser known limits: session-only cookies are lost when the browser closes;
    Chromium runs with --no-sandbox, so uid separation + the egress proxy are the
    containment.
 
 ## History
+
+### v1.25 — fixes from a review of the whole trace (2026-12-11)
+
+Asked: "see how you can make ARES more useful to me based on usage transcripts
+and thinking logs", then "yes" to fixing the top five. The trace from
+2026-07-14 to 2026-12-10 (23,776 records) was split into 35 chunks.
+- Haiku agents mined each chunk.
+- A Sonnet agent clustered the findings into 24 themes.
+- Sonnet agents checked each theme against the code and the recent chunks.
+Usage has fallen to almost nothing: 49 user messages in October, 5 in November
+and 1 in December, nearly all heating control. Ambient turns are about 95%
+IGNORE. The fixes:
+- **memory_grep.**
+  - Problem: basic grep took `|` literally. All 336 alternation searches
+    returned "No matches" (416 of 619 searches overall).
+  - Fix: `-E`, with a `-F` retry for patterns grep rejects.
+- **Out of credit.**
+  - Problem: from Nov 3 to Nov 7, every turn failed with HTTP 402 and no one
+    was told. That included "heat until 24C…". max_tokens was 32000, and the
+    balance covered 31718.
+  - Fix: the client re-posts once with the affordable max_tokens, then raises
+    LLMCreditError. The agent tells a waiting user why, and pushes
+    CREDIT_ALERT at most once every 6 hours on ambient failures.
+- **Watch checks.**
+  - Problem: a monitoring task_check answered without reading anything was a
+    guess. Nov 1 is the last clear case.
+  - Fix: the agent sends it back once with READ_FIRST_NOTE. Speech and
+    search_tools do not count as reading.
+- **control_device.**
+  - Problem: HA accepts a command before the device acts, and the bedroom AC
+    often ignores it. "Both off" was reported while the bedroom kept running.
+  - Fix: it reads the entity back after 1.5 s, then after 3 s more, and
+    reports Confirmed, NOT confirmed or Read back.
+- **HA flap limit.**
+  - Problem: the two thermostats sent 445 events in Nov–Dec and person.raka
+    sent 232, none of which led to an action.
+  - Fix: at most 3 events per entity per 30 minutes. The next event carries
+    `changes_not_reported`. HIGH and CRITICAL entities are exempt. Presence
+    still updates the session.
+- **send_notification.** It refuses a near-repeat (Jaccard ≥ 0.6) within the
+  hour. On Oct 9 the Science Museum watch pushed 20 near-identical messages.
+- **Splits.** context.py came out of agent.py (now 340 lines), home_confirm.py
+  out of home_tools.py, and ha_service.py out of home_assistant.py.
+
+Considered and not done. These either need the operator's call, or are stale
+with nothing after October:
+- make get_home_state/control_device core tools (spec change);
+- show task schedules in get_active_tasks;
+- a get_home_history tool;
+- a guard against shrinking memory files;
+- RULES lines on corrections and on promising reminders only after the task
+  exists.
+Workflow output: theme list with file:line references, in the session scratchpad
+(not kept).
 
 ### v1.24 — speaker by choice, quiet ambient turns (2026-10-30)
 

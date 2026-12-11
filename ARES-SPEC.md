@@ -1,4 +1,4 @@
-# ARES — Implementation Specification v1.24
+# ARES — Implementation Specification v1.25
 
 **ARES: Automated Request Execution System.** A self-hosted, always-on, event-driven
 personal AI agent. This document is the complete, authoritative specification for the
@@ -168,6 +168,7 @@ ares/
       session.py         # Session, SessionManager
       tool.py            # BaseTool, ToolRegistry, ToolResult, ToolContext
       agent.py           # Agent: event → prompt → LLM tool loop → done
+      context.py         # context guard: token estimate, fit_context, result cap
       prompt.py          # system prompt assembly, RULES, RULES_REMINDER, PROGRESS_NUDGE
       config.py          # Config loading, !secret resolution, typed models, prod tripwires
       secrets.py         # BaseSecretStore, EnvSecretStore
@@ -196,6 +197,7 @@ ares/
         cli.py
         scheduler.py
         home_assistant.py
+        ha_service.py    # HAService: HA REST client (services["home_assistant"])
         voice/
           __init__.py
           source.py      # VoiceSource (per room)
@@ -225,6 +227,7 @@ ares/
         memory_tools.py
         task_tools.py
         home_tools.py
+        home_confirm.py  # HA tool helpers + read-back after control_device
         time_tools.py
         comms_tools.py
         shell_tools.py   # run_shell (sandboxed)                        §15
@@ -556,6 +559,13 @@ errors and 5xx with 2 s backoff, and on 429 honouring `Retry-After` (capped at
 No streaming. When `max_tokens` is set it is sent as the OpenAI `max_tokens`
 field (per-call output cap); when None it is omitted.
 
+**Out of credit (v1.25).** HTTP 402 means the provider refused the call for lack
+of credit. OpenRouter's body names what the balance still covers ("can only
+afford 31718"): the client re-posts once with `max_tokens` set to that figure
+minus 64, provided that is at least 1024. Otherwise, or if the retry is refused
+too, it raises `LLMCreditError` (a subclass of `LLMError`). In Nov 2026 every
+turn failed for four days this way, with credit for 31,718 tokens left.
+
 **Prompt caching and usage (v1.23).** When the model id starts with
 `anthropic/` (or `~anthropic/`), the body carries top-level
 `"cache_control": {"type": "ephemeral"}` so OpenRouter caches the prompt prefix
@@ -652,7 +662,14 @@ final call; a test pins the margin at 120 s or more.
      exhausted. Respond now without tools."` plus `RULES_REMINDER` and loop once
      more with `tools=None`, then treat as final. If `TURN_WRAP_UP_S` has passed
      instead, do the same with `WRAP_UP_NOTE` (see "Time wrap-up").
-   - If the reply has content and no tool calls: final.
+   - If the reply has content and no tool calls: final — except on a
+     `task_check` for a `monitoring` task when no tool other than `speak`,
+     `announce`, `send_notification` or `search_tools` has run this turn. Then
+     the agent keeps the reply's text, appends the fixed `READ_FIRST_NOTE`
+     (`prompt.py`, user-role: read the watched thing with a tool, then decide)
+     and loops again, once per turn (v1.25). A watch answered without reading
+     was a guess: the trace has ARES quoting temperatures from earlier turns and
+     later admitting it never looked.
 8. Final assistant text handling:
    - If the event was user-initiated (step-4 first case): `await
      router.speak(user_id, text)` when **no `speak` happened** during the loop
@@ -677,7 +694,11 @@ final call; a test pins the margin at 120 s or more.
    its earlier answers with nothing behind them and took real readings for
    fabrications (v1.24).
 10. Entire body wrapped in try/except: log exception with event id; if
-    user-initiated, attempt `router.speak(user, "Something went wrong handling that.")`.
+    user-initiated, attempt `router.speak(user, "Something went wrong handling that.")`,
+    or `CREDIT_ALERT` ("ARES is out of LLM credit…") when the error is
+    `LLMCreditError`. On an ambient event, an `LLMCreditError` sends
+    `router.notify(user, CREDIT_ALERT)` at most once every 6 hours
+    (`CREDIT_ALERT_EVERY_S`), so an outage is never silent (v1.25).
 
 The active tool set is rebuilt at step 6 **every cycle** — discovery never
 persists across events.
@@ -796,8 +817,11 @@ class BaseMemory(abc.ABC):
 
 - All `rel_path`s resolved against `root`; reject (return an error string, don't
   raise) anything escaping root, absolute paths, or non-`.md` extensions.
-- `grep`: `asyncio.create_subprocess_exec("grep", "-ri", "-n", "-C", "1", pattern, <dir>)`;
-  cap output at 4000 chars with a `"...truncated"` marker; exit code 1 → `"No matches."`.
+- `grep`: `asyncio.create_subprocess_exec("grep", "-ri", "-n", "-C", "1", "-E", "-e", pattern, "--", <dir>)`
+  — extended regex, because the model searches with alternations like
+  `heating|thermostat`; a pattern grep rejects (exit 2) is retried once with
+  `-F` as a literal string. Cap output at 4000 chars with a `"...truncated"`
+  marker; exit code 1 → `"No matches."`.
 - `write` in append mode adds a leading `\n` and creates parent dirs; returns
   `"Written to {rel_path}."`.
 - `list`: recursive listing with file sizes, one per line.
@@ -884,7 +908,7 @@ is registered only when the `browser` plugin is enabled (in prod, only once
 |---|---|---|
 | `speak` | `message: string` (required) | `await ctx.router.speak(ctx.user_id, message)`. Returns `ok=True, "Delivered."` or `ok=False` on router failure. |
 | `announce` | `message: string` (required) | Says the message aloud in the house: calls every `ctx.services["announcers"]` entry. `ok=False` with a reason when there are none, when `services["presence"]` says no one is home (nothing is played), when none played it, or for the IGNORE sentinel; else `"Announced out loud in the house."` The agent counts a successful call as speaking (step 8). |
-| `send_notification` | `message: string` (required) | `await ctx.router.notify(...)`. |
+| `send_notification` | `message: string` (required) | `await ctx.router.notify(...)`. A message at least 0.6 similar (token Jaccard, as for tasks) to one sent to the same user in the last hour is refused with `ok=False`, naming the earlier one (v1.25). |
 | `search_tools` | `query: string` (required) | `ctx.registry.search(query)`. Content = one line per match: `name — description`. Agent adds matches to the active set (§4.10 step 7). Empty → `"No tools matched. Try different words."` |
 | `get_active_tasks` | none | `ctx.tasks.list_open(ctx.user_id)` rendered one per line with id, type, title, due_at. |
 | `create_task` | `type: enum[5 types]`, `title: string`, `detail: string?`, `due_at: string? (ISO8601)`, `trigger: string?`, `check_every_minutes: integer?` | `ctx.tasks.create(...)`. Content = `"Task {id} created."` |
@@ -931,7 +955,7 @@ Keywords still apply so `search_tools` surfaces `memory_delete` when relevant.
 | name | params | keywords | behaviour |
 |---|---|---|---|
 | `get_home_state` | `entity_id: string?`, `domain: string?`, `attributes: string[]?` | home, state, status, temperature, light, door, sensor, house | One entity's state + **all** its attributes (or the `attributes` keys, `['*']` = all), or all states in a domain (capped at 50 lines; state-only unless `attributes` given). No args → the filtered snapshot summary. |
-| `control_device` | `entity_id: string`, `action: string`, `data: object?`, `value: string?` | home, control, turn, switch, light, set, heating, lock, open, close | Maps to `call_service`; `data` is passed verbatim as the service's named fields (e.g. `set_hvac_mode` + `{hvac_mode:"off"}`). `value` is a back-compat convenience (e.g. `set_temperature`+value). Returns the entity's resulting state. |
+| `control_device` | `entity_id: string`, `action: string`, `data: object?`, `value: string?` | home, control, turn, switch, light, set, heating, lock, open, close | Maps to `call_service`; `data` is passed verbatim as the service's named fields (e.g. `set_hvac_mode` + `{hvac_mode:"off"}`). `value` is a back-compat convenience (e.g. `set_temperature`+value). After a successful call it reads the entity back after 1.5 s, and again after 3 s more if it does not yet show the request (`home_confirm.confirm_change`), and appends "Confirmed: state 'heat', temperature 21…", "NOT confirmed: … still shows …" with advice to re-check before saying it is done, or "Read back: …" when the service implies no checkable value (v1.25). HA accepts a call before the device acts, and the bedroom AC often ignores it. |
 | `list_devices` | `domain: string?` | home, devices, entities, list, available | Entity ids + friendly names, capped at 80 lines. |
 | `camera_snapshot` | `camera_entity: string` | camera, snapshot, look, see, check, picture, view | Fetches a snapshot via HA REST, saves to a temp file, returns `ok=True` with a short text description path note. v1: the LLM gets `"Snapshot saved: {path} ({bytes} bytes)"` — vision analysis is out of scope. |
 
@@ -1098,8 +1122,8 @@ correct: bad config should never half-run.
 
 ### 7.3 `sources/home_assistant.py`
 
-`HomeAssistantSource(name="home_assistant")`, plus a `HAService` object placed
-in `services["home_assistant"]` exposing:
+`HomeAssistantSource(name="home_assistant")`, plus a `HAService` object
+(`sources/ha_service.py`) placed in `services["home_assistant"]` exposing:
 
 ```python
 async def get_state(entity_id) -> dict
@@ -1123,6 +1147,13 @@ Source behaviour:
   - drop events where `old_state.state == new_state.state`;
   - debounce: per entity, suppress events within `debounce_seconds` (default 5)
     of the last emitted one;
+  - flap limit (v1.25): per entity, at most `flap_max` (default 3) events in any
+    `flap_window_s` (default 1800 s); further changes are dropped, and the next
+    event that goes out carries `changes_not_reported: <n>`. HIGH and CRITICAL
+    entities are never limited; `flap_max: 0` turns it off. `person.*` still
+    updates the session when an event is dropped. Two thermostats flipping
+    heat/off sent 445 events in 40 days, each a model turn, and the flapping came
+    out as repeated notifications;
   - map to priority via config rules (`entity glob or domain → priority`);
     default NORMAL. Anything mapped CRITICAL bypasses the LLM (§4.3).
 - Emitted event: `type="state_change"`,
@@ -1321,6 +1352,8 @@ plugins:
     allowed_entities: []
     blocked_entities: []               # entity_id globs; wins over both allow-lists
     debounce_seconds: 5
+    flap_window_s: 1800                # flap limit (§7.3); flap_max: 0 = off
+    flap_max: 3
     priority_rules:
       - match: "binary_sensor.smoke_*"
         priority: CRITICAL
@@ -2519,5 +2552,29 @@ now" and then "still blank". Changes:
 - The browser waits for a script-built page to render instead of reporting it
   blank.
 No new dependency.
+
+v1.25 (operator-authorised) fixes what a review of the whole trace (2026-07-14
+to 2026-12-10) found still hurting usefulness (§4.9, §4.10, §6, §6.3, §7.3,
+§11). No RULES change. Changes:
+- `memory_grep` uses extended regex (§11). Basic grep took `|` literally, so
+  all 336 of the model's alternation searches (`heating|thermostat|5am`)
+  returned "No matches", and its own notes were mostly unreachable.
+- When OpenRouter credit runs low, the client retries within what the balance
+  covers. Once credit is out, the agent says so (§4.9, §4.10 step 10). From
+  Nov 3 to Nov 7 every turn failed with HTTP 402 and no one was told,
+  including a heating request typed on the dashboard.
+- A timed check on a monitoring task that answers without reading anything is
+  sent back once to read first (§4.10 step 7). The trace has it quoting
+  temperatures from earlier turns, and on 2026-11-01 retracting real readings.
+- `control_device` reads the entity back and reports "Confirmed" or "NOT
+  confirmed" (§6.3). Commands the bedroom AC ignored were reported done, the
+  last time on 2026-12-06.
+- The Home Assistant source limits each entity to 3 events per 30 minutes
+  (§7.3). Thermostat flapping was the main ambient load and the source of
+  repeated notifications.
+- `send_notification` refuses a near-repeat within the hour (§6).
+`agent.py`, `home_tools.py` and `home_assistant.py` were split
+(`core/context.py`, `tools/home_confirm.py`, `sources/ha_service.py`) to stay
+under 400 lines. No new dependency.
 
 *End of specification.*
