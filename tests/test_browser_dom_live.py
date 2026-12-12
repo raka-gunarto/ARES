@@ -202,3 +202,57 @@ async def test_hidden_display_none_checkbox_via_its_label():
         ref, _ = ref_line((await p.snapshot())["text"], "Keep me signed in")
         assert await p.click(ref) == "toggle"
         assert await p.ev("document.getElementById('t').checked")
+
+
+# Qatar Airways' booking lookup lives in a web component's shadow root: the
+# snapshot listed `[17] text field "Booking reference"`, then every action on
+# ref 17 failed with "no element with ref 17".
+SHADOW = """<!doctype html><div id=host></div><script>
+const r = document.getElementById('host').attachShadow({mode: 'open'});
+r.innerHTML = '<label for=b>Booking reference</label><input id=b>' +
+  '<button onclick="this.textContent=\\'Retrieved\\'">Retrieve booking</button>';
+</script>"""
+
+
+async def test_refs_inside_a_shadow_root_can_be_used():
+    async with Page() as p:
+        await p.load(SHADOW)
+        text = (await p.snapshot())["text"]
+        ref, line = ref_line(text, "Booking reference")
+        assert line and "text field" in line, text
+        assert await p.ev(dom.focus_js(ref, True))
+        await p.call("Input.insertText", {"text": "8QQJ4G"})
+        assert await p.ev("document.getElementById('host').shadowRoot.getElementById('b').value") == "8QQJ4G"
+        ref, _ = ref_line(text, "Retrieve booking")
+        assert await p.click(ref) == "mouse"
+        assert "Retrieved" in (await p.snapshot())["text"]
+        found = await p.ev(dom.find_text_js("Retrieved"))
+        assert found and not found.get("error"), found
+
+
+# RailAir's passenger counter: `<div tabindex=0>+</div>` buttons, number fields
+# named only `passengers[11]`, and date fields disabled until passengers are set.
+COUNTER = """<!doctype html>
+<label for=n>Adults with Railcard</label>
+<div class=btn tabindex=0 onclick="n.value=Math.max(0,+n.value-1)">-</div>
+<input type=number id=n name="passengers[11]" value=0>
+<div class=btn tabindex=0 onclick="n.value=+n.value+1">+</div>
+<input id=d placeholder="Outbound date" disabled>
+<div style="display:none">Reading, Cemetery Junction (Eastbound)</div>
+<div tabindex=0><p>A focusable wrapper with a lot of text that is not a control at all, really.</p>
+<button>Inner</button></div>"""
+
+
+async def test_custom_buttons_labels_disabled_and_hidden_text():
+    async with Page() as p:
+        await p.load(COUNTER)
+        text = (await p.snapshot())["text"]
+        assert ref_line(text, 'number field "Adults with Railcard"')[0], text
+        plus, line = ref_line(text, '"+"')
+        assert plus, text
+        await p.click(plus)
+        await p.click(plus)
+        assert await p.ev("document.getElementById('n').value") == "2"
+        assert 'text field "Outbound date" (disabled)' in text
+        assert "Cemetery Junction" not in text
+        assert ref_line(text, '"Inner"')[0] and not ref_line(text, "focusable wrapper")[0]

@@ -8,6 +8,10 @@ until the next read.
 
 Password fields never report their value, only whether they are filled: a
 snapshot is written into the model's context and the live trace.
+
+Web components keep their fields in shadow roots, which `document.querySelector`
+cannot see: every lookup by ref goes through `FIND` (`__aresFind`), which
+searches open shadow roots too.
 """
 from __future__ import annotations
 
@@ -15,13 +19,45 @@ import json
 
 MAX_SNAPSHOT_CHARS = 8000
 
+# Every element under `root`, including inside open shadow roots.
+_DEEP = r"""
+const __aresAll = (root, sel) => {
+  const out = [];
+  const visit = r => { r.querySelectorAll(sel).forEach(e => out.push(e));
+    r.querySelectorAll('*').forEach(e => { if (e.shadowRoot) visit(e.shadowRoot); }); };
+  visit(root);
+  return out;
+};
+const __aresFind = ref => __aresAll(document, '[data-ares-ref="' + ref + '"]')[0] || null;
+"""
+
 SNAPSHOT_JS = r"""
 (() => {
   const MAX = %(max)d;
-  document.querySelectorAll('[data-ares-ref]').forEach(e => e.removeAttribute('data-ares-ref'));
+  %(deep)s
+  __aresAll(document, '[data-ares-ref]').forEach(e => e.removeAttribute('data-ares-ref'));
   const INTERACTIVE = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],' +
     '[role=checkbox],[role=radio],[role=switch],[role=tab],[role=menuitem],[role=menuitemcheckbox],' +
-    '[role=menuitemradio],[role=option],[role=combobox],[contenteditable=""],[contenteditable=true],[onclick]';
+    '[role=menuitemradio],[role=option],[role=combobox],[contenteditable=""],[contenteditable=true],[onclick],' +
+    '[aria-role=button]';
+  // A home-made control (a <div tabindex=0> "+" button, a styled tile) has no
+  // tag or role to go by: take a focusable or pointer-cursor element when it
+  // holds no other control and little text, so a container is not taken whole.
+  const customControl = el => {
+    const tab = el.getAttribute('tabindex');
+    const focusable = tab !== null && !tab.startsWith('-');
+    let pointer = false;
+    if (!focusable) {
+      const cs = getComputedStyle(el);
+      pointer = cs.cursor === 'pointer' && !(el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer');
+    }
+    if (!focusable && !pointer) return false;
+    if ((el.innerText || '').trim().length > 60 || el.querySelector(INTERACTIVE)) return false;
+    return true;
+  };
+  // Text inside display:none / visibility:hidden boxes (closed dropdowns, unused
+  // templates, collapsed cookie settings) is not on the page as a person sees it.
+  const shown = el => !el.checkVisibility || el.checkVisibility({visibilityProperty: true});
   const DIALOG = '[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true]';
   const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','SVG','HEAD','IFRAME']);
   let n = 0, collected = 0, skipRoot = null;
@@ -58,7 +94,8 @@ SNAPSHOT_JS = r"""
     if (tag === 'textarea' || tag === 'input') {
       if (['submit','button','reset'].includes(type)) return 'button "' + label(el) + '"';
       if (isToggle(el)) return toggleText(el, el.labels && el.labels[0]);
-      const name = clip(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || el.id || '', 60);
+      const lab = el.labels && el.labels[0] && el.labels[0].innerText;
+      const name = clip(el.getAttribute('aria-label') || lab || el.getAttribute('placeholder') || el.name || el.id || '', 60);
       if (type === 'password') return 'password field "' + name + '"' + (el.value ? ' (filled)' : ' (empty)');
       return (tag === 'textarea' ? 'textarea' : (type || 'text') + ' field') + ' "' + name + '"' +
         (el.value ? ' value="' + clip(el.value, 60) + '"' : '');
@@ -92,8 +129,10 @@ SNAPSHOT_JS = r"""
         return;
       }
     }
-    if (el.matches(INTERACTIVE)) {
-      if (el.disabled) return;
+    if (el.matches(INTERACTIVE) || customControl(el)) {
+      // A disabled control is listed without a ref, so the model knows the field
+      // exists and is waiting on something earlier in the form.
+      if (el.disabled) { if (visible(el)) add(bucket, el, fixed, describe(el) + ' (disabled)'); return; }
       // A hidden toggle with no visible label is still reachable through itself
       // when it is rendered (opacity 0, clipped), just not when display:none.
       if (!visible(el) && !(isToggle(el) && el.getClientRects().length > 0 &&
@@ -101,6 +140,7 @@ SNAPSHOT_JS = r"""
       stamp(bucket, el, fixed, describe(el));
       return;  // an interactive element's text is already in its label
     }
+    if (!shown(el)) return;
     const pos = getComputedStyle(el).position;
     const f = fixed || pos === 'fixed' || pos === 'sticky';
     if (el.shadowRoot) el.shadowRoot.childNodes.forEach(c => walk(c, bucket, f));
@@ -151,7 +191,7 @@ SNAPSHOT_JS = r"""
     viewport: innerHeight, text: lines.join('\n'),
   };
 })()
-""" % {"max": MAX_SNAPSHOT_CHARS}
+""" % {"max": MAX_SNAPSHOT_CHARS, "deep": _DEEP}
 
 
 def locate_js(ref: int) -> str:
@@ -163,7 +203,8 @@ def locate_js(ref: int) -> str:
     """
     return """
 (() => {
-  const el = document.querySelector('[data-ares-ref="%d"]');
+  %s
+  const el = __aresFind(%d);
   if (!el) return null;
   const c = el.tagName === 'LABEL' ? el.control : el;
   if (c && c.tagName === 'INPUT' && (c.type === 'checkbox' || c.type === 'radio')) {
@@ -175,23 +216,25 @@ def locate_js(ref: int) -> str:
   const r = el.getBoundingClientRect();
   if (r.width === 0 && r.height === 0) return null;
   const x = r.left + r.width / 2, y = r.top + r.height / 2;
-  const hit = document.elementFromPoint(x, y);
+  const root = el.getRootNode();
+  const hit = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
   return {x, y, covered: !(hit && (hit === el || el.contains(hit) || hit.contains(el)))};
 })()
-""" % int(ref)
+""" % (_DEEP, int(ref))
 
 
 def toggle_js(ref: int) -> str:
     """Script that clicks the real (hidden) input behind ref `ref`; returns its state."""
     return """
 (() => {
-  const el = document.querySelector('[data-ares-ref="%d"]');
+  %s
+  const el = __aresFind(%d);
   const c = el && (el.tagName === 'LABEL' ? el.control : el);
   if (!c) return null;
   c.click();
   return c.checked;
 })()
-""" % int(ref)
+""" % (_DEEP, int(ref))
 
 
 def find_text_js(text: str) -> str:
@@ -203,9 +246,10 @@ def find_text_js(text: str) -> str:
     """
     return """
 (() => {
+  %s
   const want = %s.replace(/\\s+/g, ' ').trim().toLowerCase();
   if (!want) return {error: 'click_text needs the text to click'};
-  document.querySelectorAll('[data-ares-ref="0"]').forEach(e => e.removeAttribute('data-ares-ref'));
+  __aresAll(document, '[data-ares-ref="0"]').forEach(e => e.removeAttribute('data-ares-ref'));
   const CLICKABLE = 'a,button,label,summary,li,[role=option],[role=menuitem],[role=menuitemcheckbox],' +
     '[role=menuitemradio],[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],' +
     '[role=switch],[role=treeitem],[onclick],[tabindex]';
@@ -227,12 +271,15 @@ def find_text_js(text: str) -> str:
     if (!prev || rank < prev.rank || (rank === prev.rank && t.length < prev.len))
       best.set(target, {target, rank, len: t.length, overlay: target.closest(OVERLAY) ? 1 : 0});
   };
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const p = node.parentElement;
-    if (p && !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(p.tagName)) consider(p, node.textContent);
+  const roots = [document.body, ...__aresAll(document, '*').filter(e => e.shadowRoot).map(e => e.shadowRoot)];
+  for (const root of roots) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const p = node.parentElement;
+      if (p && !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(p.tagName)) consider(p, node.textContent);
+    }
   }
-  document.querySelectorAll(CLICKABLE + ',[aria-label],input[type=submit],input[type=button]').forEach(el =>
+  __aresAll(document, CLICKABLE + ',[aria-label],input[type=submit],input[type=button]').forEach(el =>
     consider(el, el.getAttribute('aria-label') || el.innerText || el.value));
   const found = Array.from(best.values());
   if (!found.length) return {error: 'no visible element with text matching ' + JSON.stringify(want)};
@@ -242,22 +289,23 @@ def find_text_js(text: str) -> str:
     found[0].target.value || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
   return {matched, candidates: found.length};
 })()
-""" % json.dumps(text)
+""" % (_DEEP, json.dumps(text))
 
 
 def click_fallback_js(ref: int) -> str:
     """Script that clicks ref `ref` directly (when something overlays it)."""
     return """
-(() => { const el = document.querySelector('[data-ares-ref="%d"]');
+(() => { %s const el = __aresFind(%d);
   if (!el) return false; el.click(); return true; })()
-""" % int(ref)
+""" % (_DEEP, int(ref))
 
 
 def focus_js(ref: int, clear: bool) -> str:
     """Script that focuses ref `ref` (optionally clearing it) for typing."""
     return """
 (() => {
-  const el = document.querySelector('[data-ares-ref="%d"]');
+  %s
+  const el = __aresFind(%d);
   if (!el) return false;
   el.scrollIntoView({block: 'center'});
   el.focus();
@@ -265,16 +313,17 @@ def focus_js(ref: int, clear: bool) -> str:
     if ('value' in el) { el.value = ''; el.dispatchEvent(new Event('input', {bubbles: true})); }
     else if (el.isContentEditable) { el.textContent = ''; }
   }
-  return document.activeElement === el || el.contains(document.activeElement);
+  return el.matches(':focus') || el.matches(':focus-within');
 })()
-""" % (int(ref), "true" if clear else "false")
+""" % (_DEEP, int(ref), "true" if clear else "false")
 
 
 def select_js(ref: int, option: str) -> str:
     """Script that picks the option of <select> ref `ref` matching text/value."""
     return """
 (() => {
-  const el = document.querySelector('[data-ares-ref="%d"]');
+  %s
+  const el = __aresFind(%d);
   if (!el || el.tagName !== 'SELECT') return 'not a native select — for a custom dropdown, click it ' +
     'open and use click_text with the option';
   const want = %s.toLowerCase().trim();
@@ -287,7 +336,7 @@ def select_js(ref: int, option: str) -> str:
   el.dispatchEvent(new Event('change', {bubbles: true}));
   return 'ok';
 })()
-""" % (int(ref), json.dumps(option))
+""" % (_DEEP, int(ref), json.dumps(option))
 
 
 def format_snapshot(snap: dict) -> str:

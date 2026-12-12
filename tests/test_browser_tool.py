@@ -132,7 +132,7 @@ async def test_click_text_clicks_the_best_match():
     result = await Browser(session).run(None, action="click_text", text="United Kingdom")
     assert result.ok
     assert result.content.startswith("Clicked 'United Kingdom +44' (best of 2 matches)")
-    assert any('data-ares-ref="0"' in e and "getBoundingClientRect" in e for e in session.evals)
+    assert any("__aresFind(0)" in e and "getBoundingClientRect" in e for e in session.evals)
     assert [c[1]["type"] for c in session.calls if c[0] == "Input.dispatchMouseEvent"]
 
 
