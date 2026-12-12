@@ -1,20 +1,18 @@
 # ARES Build Progress
 
-Spec: `ARES-SPEC.md` v1.26. Read spec §0 (rules) before every session. This file
+Spec: `ARES-SPEC.md` v1.27. Read spec §0 (rules) before every session. This file
 is the single source of truth for build state. Protocol: spec §11. The
 deployment/security layer is M10–M13; read spec §14 before touching any of it.
 
 ## Current
 
-*** ALL COMPLETE — M0–M13 + v1.2 … v1.26. Nothing is in progress. ***
+*** ALL COMPLETE — M0–M13 + v1.2 … v1.27. Nothing is in progress. ***
 
-Last change: v1.26 (operator-authorised, with a RULES change). It cuts the
-hand-holding on simple requests:
-- core `web_search`;
-- fetch_page lists links and falls back to the browser;
-- tools stay loaded for the conversation, and the home tools are core;
-- argument errors are readable;
-- RULES lines on research, earlier replies, and "from now on" preferences.
+Last change: v1.27 (operator request: "I'm trying to do something simple again,
+check the latest transcript"). The browser snapshot now:
+- finds refs inside shadow roots (Qatar check-in);
+- gives refs to home-made `tabindex`/pointer controls (RailAir's passenger +/-);
+- names fields by label, drops hidden text, and lists disabled fields.
 Details under `## History`.
 
 Next action: none queued. New work starts from an operator request; spec changes
@@ -37,6 +35,40 @@ Open (non-blocking):
    containment.
 
 ## History
+
+### v1.27 — browser snapshot fixes from two stalled bookings (2026-12-12)
+
+Asked: "I'm trying to do something simple again, check the latest transcript".
+Two form fills that day needed the user to push through every step:
+- Qatar check-in (QR4, 8QQJ4G): the manage-booking form is inside the
+  `<app-nbx-explore>` shadow root. The snapshot listed `[17] text field "Booking
+  reference"`, but `locate`/`focus` used `document.querySelector`, which cannot
+  see into shadow roots, so every action said "no element with ref 17". ARES
+  told the user the form "won't accept input" four turns running. The page was
+  also padded with hidden OTP templates and tracking IDs.
+- RailAir (Woking → T2, 2 railcard adults): the counter's `+`/`-` were
+  `<div tabindex=0 aria-role=button>`, plain text to the snapshot. Closed
+  dropdowns' full stop lists and hidden cookie settings were included, and
+  the date fields were dropped because they were disabled.
+
+Fixed in `browser_dom.py`:
+- `__aresFind`/`__aresAll` search open shadow roots for ref lookups, the ref
+  reset and `click_text`; hit-testing uses the element's root node; focus is
+  checked with `:focus`/`:focus-within`.
+- Small focusable or pointer-cursor elements (no inner control, ≤ 60 chars) and
+  `aria-role=button` are interactive.
+- Fields are named by `<label>` first.
+- Text under `display:none`/`visibility:hidden` is skipped (`checkVisibility`).
+- Visible disabled controls are listed without a ref as `(disabled)`.
+
+Checked against the real pages with the real tool, using local Chromium:
+- Qatar: the form reads cleanly and typing into `[18]`/`[19]` works (a dummy
+  reference, not submitted).
+- RailAir: "Adults with Railcard" went 0 → 2 by clicking `+`; the site's
+  summary read "2 adults with railcard".
+
+New live DOM tests cover the shadow-root form, the tabindex counter, the
+disabled field and hidden text. Spec v1.27 (§6.6 Page snapshot, Appendix A).
 
 ### v1.26 — less hand-holding for simple research (2026-12-11)
 

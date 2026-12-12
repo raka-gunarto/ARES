@@ -1,4 +1,4 @@
-# ARES — Implementation Specification v1.26
+# ARES — Implementation Specification v1.27
 
 **ARES: Automated Request Execution System.** A self-hosted, always-on, event-driven
 personal AI agent. This document is the complete, authoritative specification for the
@@ -1095,6 +1095,21 @@ snapshot hid:
   event fires. When a snapshot has no text and no refs, the tool reads again
   every second for up to `BLANK_WAIT_S` (8 s) before returning it. A watch had
   reported "the page is blank" every half hour through a night.
+- *Web components (v1.27).* Fields inside an open shadow root got a ref but
+  every action on it failed with "no element with ref", because lookups used
+  `document.querySelector`. All lookups by ref, the ref reset and `click_text`
+  now search open shadow roots too (`__aresFind`); hit-testing uses the
+  element's own root. Qatar Airways' booking lookup is such a component.
+- *Home-made controls (v1.27).* An element with `tabindex` ≥ 0, `aria-role=button`,
+  or a pointer cursor its parent does not have, is interactive when it holds no
+  other control and at most 60 chars of text (a `<div tabindex=0>+</div>`
+  passenger counter). Fields are named by their `<label>` before placeholder,
+  name or id (`number field "Adults with Railcard"`, not `passengers[11]`).
+- *Hidden and disabled (v1.27).* Text inside `display:none` or
+  `visibility:hidden` boxes is left out (closed dropdowns' option lists, unused
+  templates and cookie settings had crowded the form out of the window). A
+  visible disabled control is listed without a ref, marked `(disabled)`, so the
+  model knows the field exists and is waiting on an earlier step.
 
 Collection stops at 20× the cap on pathological pages. On an 18,000-element page
 the snapshot takes about 160 ms (14 ms before, when it stopped at the cap).
@@ -2628,5 +2643,15 @@ Changes:
   long-term memory ("Will do, browser from now on" was never written down).
 - Subagents may use `web_search` (§20.2).
 `browser_tools.py` text helpers moved to `web_extract.py`. No new dependency.
+
+v1.27 fixes the page snapshot (§6.6 "Page snapshot") after two stalled form
+fills on 2026-12-12. Qatar check-in: the booking fields sat in a shadow root, so
+the snapshot listed `[17] text field "Booking reference"` and every action on
+ref 17 failed; ref lookups and `click_text` now search open shadow roots.
+RailAir: the passenger counter's `+`/`-` were `<div tabindex=0>` with no ref, so
+"two adults with railcard" could not be set; small focusable or pointer-cursor
+elements are now interactive, fields are named by their label, text inside
+hidden boxes is dropped, and disabled controls are listed as `(disabled)`.
+No new dependency.
 
 *End of specification.*
