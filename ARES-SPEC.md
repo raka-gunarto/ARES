@@ -1,4 +1,4 @@
-# ARES — Implementation Specification v1.27
+# ARES — Implementation Specification v1.28
 
 **ARES: Automated Request Execution System.** A self-hosted, always-on, event-driven
 personal AI agent. This document is the complete, authoritative specification for the
@@ -772,6 +772,15 @@ HOW YOU ACT
   read shows they were wrong.
 - When the person tells you how to do something from now on, or states a lasting
   preference, write it to long-term memory in the same turn.
+- When you have been asked to get something done on a website (a booking, a
+  check-in, a form), keep going until it is done or truly blocked. If a step
+  fails, read the page again and try another way (a fresh ref, `click_text`, the
+  keyboard, another page of the site) before reporting, and don't stop to report
+  each step. Ask only for what you cannot find yourself: a code, a missing
+  detail, approval to pay or submit.
+- Say what you have done or are doing now. Never promise to do something later
+  in this turn ("I'll request it when the timer ends"): do it now, or create a
+  task that will.
 - Delegate long work instead of grinding it out inline: when answering needs
   several web pages, a sweep through source or memory, or watching something
   that plays out over minutes, call `spawn_subagent` at the start of the turn
@@ -2653,5 +2662,15 @@ RailAir: the passenger counter's `+`/`-` were `<div tabindex=0>` with no ref, so
 elements are now interactive, fields are named by their label, text inside
 hidden boxes is dropped, and disabled controls are listed as `(disabled)`.
 No new dependency.
+
+v1.28 adds two RULES lines (§4.11), operator-requested after the same two
+sessions. *Keep going on website tasks*: ARES stopped after two or three failed
+actions each turn with "I can't", even after being told "instead of saying I
+can't, try multiple or other ways"; it now retries another way before reporting,
+and asks only for what it cannot find (a code, a detail, approval to pay or
+submit). *No promises for later in the turn*: it said "I'll request a new code
+once the timer runs out", could not, and apologised the next turn. The live
+persona's "Only claim a check happened if you actually ran it this turn" was
+reworded in the VM config at the same time (config, not spec).
 
 *End of specification.*

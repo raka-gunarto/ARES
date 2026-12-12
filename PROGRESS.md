@@ -1,18 +1,16 @@
 # ARES Build Progress
 
-Spec: `ARES-SPEC.md` v1.27. Read spec §0 (rules) before every session. This file
+Spec: `ARES-SPEC.md` v1.28. Read spec §0 (rules) before every session. This file
 is the single source of truth for build state. Protocol: spec §11. The
 deployment/security layer is M10–M13; read spec §14 before touching any of it.
 
 ## Current
 
-*** ALL COMPLETE — M0–M13 + v1.2 … v1.27. Nothing is in progress. ***
+*** ALL COMPLETE — M0–M13 + v1.2 … v1.28. Nothing is in progress. ***
 
-Last change: v1.27 (operator request: "I'm trying to do something simple again,
-check the latest transcript"). The browser snapshot now:
-- finds refs inside shadow roots (Qatar check-in);
-- gives refs to home-made `tabindex`/pointer controls (RailAir's passenger +/-);
-- names fields by label, drops hidden text, and lists disabled fields.
+Last change: v1.28 (operator-authorised RULES change, "do both, add the RULES
+line and fix the persona"). Two RULES lines: keep going on website tasks, and no
+promises to act later in the turn. Live persona line reworded in the VM config.
 Details under `## History`.
 
 Next action: none queued. New work starts from an operator request; spec changes
@@ -35,6 +33,21 @@ Open (non-blocking):
    containment.
 
 ## History
+
+### v1.28 — keep going on website tasks; persona line reworded (2026-12-13)
+
+Asked: "do both, add the RULES line and fix the persona", after the v1.27 review
+of the Qatar and RailAir sessions.
+- RULES (§4.11), after the "from now on" line:
+  - keep going on a website task until done or truly blocked; on a failed step,
+    re-read and try another way before reporting; ask only for codes, missing
+    details or approval to pay/submit;
+  - say what has been done or is being done now; never promise something later
+    in the turn, do it or create a task.
+- Persona (VM `/etc/ares/config.yaml` + staging `etc-ares/config.yaml`, manual):
+  "Only claim a check happened if you actually ran it this turn." became a line
+  that counts checks noted under earlier replies as real. The old line had
+  ARES disowning its own earlier, real work ("my retries never happened").
 
 ### v1.27 — browser snapshot fixes from two stalled bookings (2026-12-12)
 
