@@ -97,6 +97,8 @@ def _climate_off_hint(attrs: dict) -> str:
 # closing the task while the bedroom kept cooling (Sep 25, Oct 7), and the 5am
 # heating restore on Dec 6 needing a second command. Reading the entity back
 # turns "sent" into "confirmed" or "NOT confirmed" before the model speaks.
+# "Not confirmed" is pending, not failed: on 2026-12-15 both thermostats took
+# ~50 s to switch off, and ARES resent, reported failure, then corrected itself.
 CONFIRM_DELAYS_S: tuple[float, ...] = (1.5, 3.0)
 
 # service -> attribute the requested value should appear in ("state" = the state)
@@ -177,8 +179,10 @@ async def confirm_change(svc: typing.Any, entity_id: str, domain: str, action: s
         return f" Read back: {_summary(after)}."
     if wrong:
         return (
-            f" NOT confirmed: after {waited:g} s it still shows {', '.join(wrong)}. "
-            "The device may be slow or may have ignored the command: check it "
-            "again before saying it is done, and resend once if it has not changed."
+            f" NOT confirmed yet: after {waited:g} s it still shows {', '.join(wrong)}. "
+            "These devices can take a minute or more, and a home state_change event "
+            "arrives when it lands. Don't resend now and don't call it a failure: say "
+            "it is sent and not yet confirmed. If it must land, open a task due in a "
+            "few minutes to check and resend once."
         )
     return f" Confirmed: {_summary(after)}."
