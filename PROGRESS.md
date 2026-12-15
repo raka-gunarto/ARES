@@ -1,17 +1,17 @@
 # ARES Build Progress
 
-Spec: `ARES-SPEC.md` v1.28. Read spec §0 (rules) before every session. This file
+Spec: `ARES-SPEC.md` v1.29. Read spec §0 (rules) before every session. This file
 is the single source of truth for build state. Protocol: spec §11. The
 deployment/security layer is M10–M13; read spec §14 before touching any of it.
 
 ## Current
 
-*** ALL COMPLETE — M0–M13 + v1.2 … v1.28. Nothing is in progress. ***
+*** ALL COMPLETE — M0–M13 + v1.2 … v1.29. Nothing is in progress. ***
 
-Last change: v1.28 (operator-authorised RULES change, "do both, add the RULES
-line and fix the persona"). Two RULES lines: keep going on website tasks, and no
-promises to act later in the turn. Live persona line reworded in the VM config.
-Details under `## History`.
+Last change: v1.29 (operator request about a thermostat exchange). A round of
+only `speak` calls is held one round and a final supersedes it, so the chat
+shows the reply the model finished with; `control_device`'s "NOT confirmed yet"
+is pending, not failure. Details under `## History`.
 
 Next action: none queued. New work starts from an operator request; spec changes
 are operator-authorised, bump the version, and add an entry to spec Appendix A.
@@ -33,6 +33,32 @@ Open (non-blocking):
    containment.
 
 ## History
+
+### v1.29 — final reply shown in chat; read-back is pending, not failure (2026-12-15)
+
+Asked: "check the latest exchange about the thermostat request. it seems to do
+something weird with speak tool and then final response and i dont see the
+final response in the chat window". 02:03–02:05 UTC, "turn off all thermostats
+I'm overseas…":
+- Every turn ended with a `speak` round carrying the answer, then a final saying
+  it again, better worded. Step 8 dropped each final as a restatement, so the
+  chat showed only the speak text (including a muddled "I should also correct
+  myself" that the final had cleaned up).
+- `control_device` read back after 4.5 s and said "NOT confirmed… resend once";
+  ARES resent both, told the user it couldn't turn them off, and corrected itself
+  when the state_change events arrived ~50 s later.
+
+Fixed:
+- `agent.py`: on user-initiated turns a round whose calls are all `speak` is
+  held (`held`); more tool calls flush it first as progress; a final of ≥ 4 words
+  and ≥ half its length supersedes it (`_supersedes`). `speak` beside other work
+  and on ambient events is unchanged. Tests: `tests/test_agent_held_speak.py`.
+- `home_confirm.py`: "NOT confirmed yet" says the change is pending, a
+  state_change event will arrive, don't resend or call it a failure, and use a
+  task due in a few minutes if it must land.
+
+Memory check: the two `memory_write`s to `long-term/preferences.md` appended;
+nothing was lost. Spec v1.29 (§4.10 step 8, §6.3, Appendix A).
 
 ### v1.28 — keep going on website tasks; persona line reworded (2026-12-13)
 

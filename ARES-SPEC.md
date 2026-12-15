@@ -1,4 +1,4 @@
-# ARES — Implementation Specification v1.28
+# ARES — Implementation Specification v1.29
 
 **ARES: Automated Request Execution System.** A self-hosted, always-on, event-driven
 personal AI agent. This document is the complete, authoritative specification for the
@@ -690,6 +690,16 @@ final call; a test pins the margin at 120 s or more.
      input, and an answer the model wrote as its final message instead of speaking
      must not be silently dropped. An IGNORE final (`prompt.is_ignore`) is never
      delivered.
+   - *Held speech (v1.29).* On a user-initiated turn, a round whose tool calls
+     are all `speak` is not delivered at once: the model is told "Delivered." and
+     the text is held. If the next round calls tools, the held text goes out
+     first, as progress. If the next round is the final, the final is delivered
+     in its place when it is a real message (≥ 4 words and at least half the
+     held text's length); otherwise the held text is delivered and the rule above
+     applies. `speak` beside other tool calls (the acknowledgement on a call) and
+     on ambient events is never held. Live, the model spoke its answer one round
+     before writing it again, better worded, as its final, and the chat showed
+     only the spoken version.
    - If the event was ambient and no speak/notify was called: do nothing
      (empty/short final text means the agent chose silence). Log it.
 9. `sessions.append_history(user, "user", event_message_text)` and
@@ -988,7 +998,7 @@ Keywords still apply so `search_tools` surfaces `memory_delete` when relevant.
 | name | params | keywords | behaviour |
 |---|---|---|---|
 | `get_home_state` | `entity_id: string?`, `domain: string?`, `attributes: string[]?` | home, state, status, temperature, light, door, sensor, house | (v1.26, core) One entity's state + **all** its attributes (or the `attributes` keys, `['*']` = all), or all states in a domain (capped at 50 lines; state-only unless `attributes` given). No args → the filtered snapshot summary. |
-| `control_device` | `entity_id: string`, `action: string`, `data: object?`, `value: string?` | home, control, turn, switch, light, set, heating, lock, open, close | (v1.26, core) Maps to `call_service`; `data` is passed verbatim as the service's named fields (e.g. `set_hvac_mode` + `{hvac_mode:"off"}`). `value` is a back-compat convenience (e.g. `set_temperature`+value). After a successful call it reads the entity back after 1.5 s, and again after 3 s more if it does not yet show the request (`home_confirm.confirm_change`), and appends "Confirmed: state 'heat', temperature 21…", "NOT confirmed: … still shows …" with advice to re-check before saying it is done, or "Read back: …" when the service implies no checkable value (v1.25). HA accepts a call before the device acts, and the bedroom AC often ignores it. |
+| `control_device` | `entity_id: string`, `action: string`, `data: object?`, `value: string?` | home, control, turn, switch, light, set, heating, lock, open, close | (v1.26, core) Maps to `call_service`; `data` is passed verbatim as the service's named fields (e.g. `set_hvac_mode` + `{hvac_mode:"off"}`). `value` is a back-compat convenience (e.g. `set_temperature`+value). After a successful call it reads the entity back after 1.5 s, and again after 3 s more if it does not yet show the request (`home_confirm.confirm_change`), and appends "Confirmed: state 'heat', temperature 21…", "NOT confirmed yet: … still shows …" — pending, not failed: don't resend now or call it a failure, a state_change event arrives when it lands, and a task due in a few minutes covers a change that must land (v1.29; the thermostats took ~50 s and ARES had reported failure and resent), or "Read back: …" when the service implies no checkable value (v1.25). HA accepts a call before the device acts, and the bedroom AC often ignores it. |
 | `list_devices` | `domain: string?` | home, devices, entities, list, available | Entity ids + friendly names, capped at 80 lines. |
 | `camera_snapshot` | `camera_entity: string` | camera, snapshot, look, see, check, picture, view | Fetches a snapshot via HA REST, saves to a temp file, returns `ok=True` with a short text description path note. v1: the LLM gets `"Snapshot saved: {path} ({bytes} bytes)"` — vision analysis is out of scope. |
 
@@ -2672,5 +2682,14 @@ submit). *No promises for later in the turn*: it said "I'll request a new code
 once the timer runs out", could not, and apologised the next turn. The live
 persona's "Only claim a check happened if you actually ran it this turn" was
 reworded in the VM config at the same time (config, not spec).
+
+v1.29, after a thermostat exchange on 2026-12-15 (operator: "it seems to do
+something weird with speak tool and then final response and I don't see the
+final response in the chat window"). *Held speech* (§4.10 step 8): a round of
+only `speak` calls is held one round, and a final supersedes it, so the reply
+the model finished with is the one shown. *Pending read-back* (§6.3
+`control_device`): "NOT confirmed yet" tells the model to wait for the
+state_change event instead of resending and reporting failure; both units
+switched off ~50 s after the command.
 
 *End of specification.*
