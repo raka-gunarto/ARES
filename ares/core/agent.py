@@ -98,6 +98,13 @@ class Agent:
             budget -= estimate_tokens(json.dumps(tools))
         return max(budget, _MIN_INPUT_BUDGET)
 
+    async def _flush_held(self, user_id: str, held: list[str], spoken_texts: list[str]) -> None:
+        """Deliver held `speak` messages: the turn went on, so they were progress."""
+        for text in held:
+            await self.router.speak(user_id, text)
+            spoken_texts.append(text)
+        held.clear()
+
     async def _chat(self, messages: list[dict], tools: list[dict] | None) -> dict:
         """Fit `messages` to the input budget (system prompt always kept), then
         call the LLM. Trimming is recomputed each call from the full list."""
@@ -184,6 +191,11 @@ class Agent:
             notified = False
             final_text = ""
             must_read = event.type == "task_check" and event.payload.get("task_type") == "monitoring"
+            # A round whose only calls are `speak` is usually the answer, said one
+            # round before the model writes it again as its final: the final was
+            # then dropped as a repeat, though it was the better-worded reply.
+            # Hold such speech one round; a final supersedes it (§4.10 step 8).
+            held: list[str] = []
 
             # STEP 7 — the loop
             while True:
@@ -197,6 +209,9 @@ class Agent:
                                  "arguments": tc.get("function", {}).get("arguments")}
                                 for tc in (tool_calls or [])], usage=getattr(self.llm, "last_usage", None))
 
+                if held and tool_calls:  # the model kept working: it was progress
+                    await self._flush_held(event.user_id, held, spoken_texts)
+                    spoke = True
                 if not tool_calls:
                     if must_read and not any(n not in NON_READING_TOOLS for n, _, _ in ran):
                         must_read = False  # send it back once to look before answering
@@ -209,6 +224,8 @@ class Agent:
 
                 messages.append(reply)
                 spoken_before = len(spoken_texts)
+                hold = user_initiated and all(
+                    tc.get("function", {}).get("name") == "speak" for tc in tool_calls)
 
                 for tc in tool_calls:
                     name = tc["function"]["name"]
@@ -220,6 +237,10 @@ class Agent:
 
                     if args is None:
                         result = ToolResult(False, "error: could not parse arguments")
+                    elif hold and str(args.get("message") or "").strip() and not is_ignore(
+                            str(args.get("message"))):
+                        held.append(str(args["message"]))
+                        result = ToolResult(True, "Delivered.")
                     else:
                         tool = self.registry.get(name)
                         if tool is None:
@@ -249,7 +270,7 @@ class Agent:
                                      ok=result.ok, result=result.content)
                     ran.append((name, args, result.ok))
 
-                    if name in ("speak", "announce") and result.ok:
+                    if name in ("speak", "announce") and result.ok and not hold:
                         spoke = True
                         spoken_texts.append((args or {}).get("message") or "")
                     notified = notified or (name == "send_notification" and result.ok)
@@ -282,7 +303,8 @@ class Agent:
                     spoke = True
                 if nudged:
                     updates.update(spoken_texts[spoken_before:])
-                quiet_rounds = 0 if len(spoken_texts) > spoken_before else quiet_rounds + 1
+                said = len(spoken_texts) > spoken_before or (hold and bool(held))
+                quiet_rounds = 0 if said else quiet_rounds + 1
                 nudged = user_initiated and quiet_rounds >= _UPDATE_EVERY
                 if nudged:
                     messages.append({"role": "user", "content": PROGRESS_NUDGE})
@@ -309,6 +331,12 @@ class Agent:
             # is a control token, never a reply: the step-8 fallback used to
             # deliver it verbatim to the user on any user-initiated turn.
             ignored = is_ignore(final_text)
+            if held:
+                if user_initiated and not ignored and _supersedes(final_text, held):
+                    spoken_texts, updates = [], set()  # the final is the reply
+                else:
+                    await self._flush_held(event.user_id, held, spoken_texts)
+                spoke = True
             answers = [t for t in spoken_texts if t not in updates]
             say_final = not answers or unspoken_final(final_text, answers)
             if user_initiated and not ignored and say_final:
@@ -347,3 +375,10 @@ class Agent:
                     await self.router.notify(event.user_id, CREDIT_ALERT)
             except Exception:
                 log.exception("could not report the failure")
+
+
+def _supersedes(final_text: str, held: list[str]) -> bool:
+    """True when the final reply can stand in for the held speech: a real
+    message, not a one-word note-to-self or a much shorter summary of it."""
+    final = (final_text or "").strip()
+    return len(final.split()) >= 4 and len(final) * 2 >= len(" ".join(held))
