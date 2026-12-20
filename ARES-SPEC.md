@@ -1,4 +1,4 @@
-# ARES — Implementation Specification v1.29
+# ARES — Implementation Specification v1.30
 
 **ARES: Automated Request Execution System.** A self-hosted, always-on, event-driven
 personal AI agent. This document is the complete, authoritative specification for the
@@ -228,6 +228,7 @@ ares/
         task_tools.py
         home_tools.py
         home_confirm.py  # HA tool helpers + read-back after control_device
+        home_history.py  # get_home_history (v1.30)
         time_tools.py
         comms_tools.py
         shell_tools.py   # run_shell (sandboxed)                        §15
@@ -936,7 +937,7 @@ Seven tools defined in `plugins/tools/core_tools.py`, plus (since v1.4) the four
 recall/store memory tools defined in `plugins/tools/memory_tools.py`, plus
 (since v1.8) `run_shell` and `fetch_page`, plus (since v1.16) `browser`, plus
 (since v1.26) `web_search` and the home tools `get_home_state` and
-`control_device` — all `core = True`, all always loaded into the LLM context
+`control_device`, plus (since v1.30) `get_home_history` — all `core = True`, all always loaded into the LLM context
 (no `search_tools` step required). The home tools are core because the home is
 the main use: loaded per turn only, ARES twice told the household it had no
 thermostat tool (2026-12-11). `run_shell` (§15) and `fetch_page` (§6.6) are
@@ -966,7 +967,7 @@ The four core memory tools (`memory_grep`, `memory_read`, `memory_list`,
 ## 6. Discoverable Tools (loaded via `search_tools`)
 
 All `core = False` **except** the four memory recall/store tools in §6.1,
-`get_home_state` and `control_device` in §6.3, and the three web tools in §6.6,
+`get_home_state`, `get_home_history` and `control_device` in §6.3, and the three web tools in §6.6,
 which are `core = True` and always in context per §5. Keywords shown are the
 minimum set; implementers may add synonyms but never remove listed ones.
 
@@ -998,6 +999,7 @@ Keywords still apply so `search_tools` surfaces `memory_delete` when relevant.
 | name | params | keywords | behaviour |
 |---|---|---|---|
 | `get_home_state` | `entity_id: string?`, `domain: string?`, `attributes: string[]?` | home, state, status, temperature, light, door, sensor, house | (v1.26, core) One entity's state + **all** its attributes (or the `attributes` keys, `['*']` = all), or all states in a domain (capped at 50 lines; state-only unless `attributes` given). No args → the filtered snapshot summary. |
+| `get_home_history` | `entity_id: string` (comma-separated for several), `start: string?`, `end: string?`, `hours: number?` | history, logbook, recorder, when, last, changed, past, home | (v1.30, core) Read-only. `HAService.get_history` → `GET /api/history/period/{start}?filter_entity_id=…&end_time=…&minimal_response&no_attributes`. `start`/`end` are parsed as ISO (local zone if none) and refused otherwise, before any request; default the last `hours` (72); capped at 31 days. One line per state change in local time, repeats of the same state merged (attribute-only updates), first line = the state at the start; over 150 lines the oldest are dropped. Asked when the thermostats were last on, ARES had only the live state and its notes. |
 | `control_device` | `entity_id: string`, `action: string`, `data: object?`, `value: string?` | home, control, turn, switch, light, set, heating, lock, open, close | (v1.26, core) Maps to `call_service`; `data` is passed verbatim as the service's named fields (e.g. `set_hvac_mode` + `{hvac_mode:"off"}`). `value` is a back-compat convenience (e.g. `set_temperature`+value). After a successful call it reads the entity back after 1.5 s, and again after 3 s more if it does not yet show the request (`home_confirm.confirm_change`), and appends "Confirmed: state 'heat', temperature 21…", "NOT confirmed yet: … still shows …" — pending, not failed: don't resend now or call it a failure, a state_change event arrives when it lands, and a task due in a few minutes covers a change that must land (v1.29; the thermostats took ~50 s and ARES had reported failure and resent), or "Read back: …" when the service implies no checkable value (v1.25). HA accepts a call before the device acts, and the bedroom AC often ignores it. |
 | `list_devices` | `domain: string?` | home, devices, entities, list, available | Entity ids + friendly names, capped at 80 lines. |
 | `camera_snapshot` | `camera_entity: string` | camera, snapshot, look, see, check, picture, view | Fetches a snapshot via HA REST, saves to a temp file, returns `ok=True` with a short text description path note. v1: the LLM gets `"Snapshot saved: {path} ({bytes} bytes)"` — vision analysis is out of scope. |
@@ -2227,7 +2229,7 @@ a deny-list: a tool added to ARES later is denied to subagents until someone
 adds it here deliberately.
 
 Allowed: `search_tools`, `memory_grep`, `memory_read`, `memory_list`,
-`get_home_state`, `list_devices`, `get_active_tasks`, `get_task_history`,
+`get_home_state`, `get_home_history` (v1.30), `list_devices`, `get_active_tasks`, `get_task_history`,
 `get_weather`, `get_calendar`, `read_source`, `get_privilege_requests`,
 `get_pr_status`, `fetch_page`, `web_search` (v1.26), and the subagent-only
 `report_progress`. A subagent's `fetch_page` never falls back to the signed-in
@@ -2691,5 +2693,12 @@ the model finished with is the one shown. *Pending read-back* (§6.3
 `control_device`): "NOT confirmed yet" tells the model to wait for the
 state_change event instead of resending and reporting failure; both units
 switched off ~50 s after the command.
+
+v1.30 adds `get_home_history` (§6.3, core). On 2026-12-20 the operator asked
+when the thermostats were last on; ARES searched for a history tool four times,
+guessed from its notes (wrongly: they cycled until the 15th), then drafted the
+tool as a self-edit PR, which failed on an expired GitHub token. Its draft never
+registered the tool, kept the oldest 100 rows (so the latest changes were cut),
+and put the unchecked `start` into the URL path; this version fixes all three.
 
 *End of specification.*
