@@ -7,6 +7,7 @@ from ares.plugins.tools.home_confirm import (  # noqa: F401  (re-exported for te
     _SERVICE_VALUE_FIELD, _climate_off_hint, _describe_error, _entity_attrs, _fmt_attr_value,
     confirm_change,
 )
+from ares.plugins.tools.home_history import GetHomeHistory
 
 
 class GetHomeState(BaseTool):
@@ -342,6 +343,7 @@ class CameraSnapshot(BaseTool):
 
 HOME_TOOLS: list[BaseTool] = [
     GetHomeState(),
+    GetHomeHistory(),
     ControlDevice(),
     ListDevices(),
     CameraSnapshot(),

@@ -95,6 +95,21 @@ class HAService:
             states = [s for s in states if s.get("entity_id", "").startswith(prefix)]
         return states
 
+    async def get_history(self, entity_ids: list[str], start: str, end: str) -> list[list[dict]]:
+        """Recorded state changes per entity between two ISO times (HA recorder).
+
+        `minimal_response` + `no_attributes`: each list is the entity's state at
+        `start`, then one `{state, last_changed}` per change.
+        """
+        resp = await self._client.get(
+            f"{self.rest_url}/api/history/period/{start}",
+            params={"filter_entity_id": ",".join(entity_ids), "end_time": end,
+                    "minimal_response": "", "no_attributes": ""},
+            headers=self._headers(),
+        )
+        resp.raise_for_status()
+        return resp.json()
+
     async def call_service(
         self, domain: str, service: str, entity_id: str, data: dict
     ) -> dict:

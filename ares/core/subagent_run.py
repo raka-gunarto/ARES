@@ -36,7 +36,7 @@ SUBAGENT_ALLOWED_TOOLS = frozenset(
         "memory_grep",
         "memory_read",
         "memory_list",
-        "get_home_state",
+        "get_home_state", "get_home_history",
         "list_devices",
         "get_active_tasks",
         "get_task_history",
